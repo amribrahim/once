@@ -226,6 +226,8 @@ def split_commands(cmd):
         elif cmd.startswith("&&", i) or cmd.startswith("||", i):
             flush()
             i += 1
+        elif c == "&" and ((buf and buf[-1][-1:] in "<>") or cmd.startswith("&>", i)):
+            buf.append(c)          # part of a redirection (2>&1, &>file), not a separator
         elif c in ";|&\n":
             flush()
         elif cmd.startswith("$(", i):
@@ -258,6 +260,21 @@ def argv(simple):
     return toks
 
 
+def without_redirects(toks):
+    """Tokens of a command with its redirections (and their targets) left out."""
+    out, skip = [], False
+    for t in toks:
+        if skip:
+            skip = False
+            continue
+        m = re.match(r"^(?:\d*|&)(?:>>?|<)(.*)$", t)
+        if m:
+            skip = m.group(1) in ("", "&")    # the target is the next token
+            continue
+        out.append(t)
+    return out
+
+
 def is_read_only(toks):
     if not toks:
         return True
@@ -272,6 +289,8 @@ def command_paths(root, cmd, cwd=None):
     """(relpath, writes) for path-like arguments of a shell command."""
     found = []
     for simple in split_commands(cmd):
+        # joining stderr to stdout, or throwing output away, writes no file
+        simple = re.sub(r"\d*[<>]&\d+|&?\d*>{1,2}\s*/dev/null|\d*>&-", " ", simple)
         redirect = bool(re.search(r"(^|[^<])>{1,2}\s*\S", simple))
         toks = argv(re.sub(r"\d?>{1,2}|<", " ", simple))
         writes = redirect or not is_read_only(toks)

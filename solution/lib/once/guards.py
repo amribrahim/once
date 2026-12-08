@@ -105,7 +105,8 @@ def hit_command(g, command):
         return None
     alts = [a.strip() for a in p.split("||") if a.strip()]
     for s in simples:
-        toks = match.argv(s)
+        # redirections are not part of what ran: `npm test 2>&1 | tail` is still `npm test`
+        toks = match.without_redirects(match.argv(s))
         for alt in alts:
             want = match.argv(alt)
             if not want:

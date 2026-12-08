@@ -237,6 +237,14 @@ def remember(store, data):
             return "error", ("Nothing saved: \"replaces\": \"%s\" is neither a memory id nor a line of an "
                              "instruction file (use the reference exactly as it was listed)." % ref)
         f, n, text = loc
+        by_number = bool(re.search(r"[:#]\s*\d+\s*$", ref))
+        if by_number and not (match.words(subject(rec)) & match.words(text)) - match.GENERIC:
+            # a line number is easy to get wrong, and the wrong one would wipe an unrelated instruction
+            near = match.related(subject(rec), [("%s:%d" % (f2, n2), t2) for f2, n2, t2 in instructions.all_lines(root)])
+            hint = "".join('\n  "%s"  ->  %s' % (key, t) for _, key, t, _ in near)
+            return "error", ("Nothing saved and nothing replaced: line %d of %s is \"%s\", which is about something else. "
+                             "Name the old line by its own words (\"replaces\": \"%s: <the old line>\")%s"
+                             % (n, f, text, f, (", or use one of these:" + hint) if hint else "."))
         plain = not (rec["where"] or rec["when"] or rec.get("until") or rec["guards"] or fails)
         if plain and target is None and len(replaces) == 1:
             new_line = title if why.lower() in title.lower() else "%s (%s)." % (title.rstrip("."), _mid_sentence(why))

@@ -449,10 +449,43 @@ def _q(s):
 
 # ---- PostToolUse / PostToolUseFailure -------------------------------------------
 
+FILTERS = set("tail head grep rg tee cat sed awk sort uniq cut wc less more tr column nl".split())
+# what a failing program prints, for a failure whose exit code a pipe swallowed
+FAILED_OUTPUT = re.compile(
+    r"(?m)^\s*(?:npm ERR!|npm error\b|(?:[A-Za-z]*Error|ERROR|error|fatal|FATAL|panic)\s*:|FAILED\b|FAIL\b"
+    r"|Traceback \(most recent call last\)|make(?:\[\d+\])?: \*\*\*|# fail [1-9]|\d+ (?:failed|failing)\b"
+    r"|.*: command not found\s*$|.*: No such file or directory\s*$|.*\bELIFECYCLE\b|.*exited with (?:code|status) [1-9])")
+
+
+def _work(command):
+    """The command without the filters its output is piped through: `npm test 2>&1 | tail -5` is `npm test`.
+
+    The shell reports the last stage's exit code, so `tail` would otherwise hide both what ran and whether it failed.
+    """
+    text, simples = command or "", match.split_commands(command)
+    piped = False
+    while len(simples) > 1:
+        toks = match.argv(simples[-1])
+        if not toks or toks[0] not in FILTERS:
+            break
+        at = text.rfind(simples[-1])
+        if at <= 0:
+            break
+        text, simples, piped = text[:at].rstrip().rstrip("|;&").rstrip(), simples[:-1], True
+    return re.sub(r"\s+2>&1\s*$", "", text).strip(), piped
+
+
 def _trackable(command):
-    simples = match.split_commands(command)
+    simples = match.split_commands(_work(command)[0])
     toks = match.argv(simples[-1]) if simples else []
     return bool(toks) and toks[0] not in PROBES and not match.is_read_only(toks)
+
+
+def _output(inp):
+    r = inp.get("tool_response")
+    if isinstance(r, dict):
+        return "\n".join(str(r.get(k) or "") for k in ("stdout", "stderr"))
+    return str(r or "")
 
 
 def post_tool(inp):
@@ -471,14 +504,19 @@ def post_tool(inp):
             store.save_session(s)
         return None
 
-    sig = match.cmd_signature(command)
+    work, piped = _work(command)
+    if piped and _trackable(command):
+        shown = _output(inp)
+        if FAILED_OUTPUT.search(shown):
+            return _failed(store, s, work, shown, "PostToolUse")
+    sig = match.cmd_signature(work)
     if sig:
         # a lesson mattered when the way it taught is the way that was taken
         core.touch(store, [r["id"] for r in store.load() if r.get("works") and match.cmd_signature(r["works"]) == sig])
     open_failures = [f for f in s["failures"] if not f.get("paired")]
     if not open_failures or not _trackable(command):
         return None
-    clean = store.scrub(command)[:200]
+    clean = store.scrub(work)[:200]
     for f in reversed(open_failures):
         same = f["cmd"] == clean
         alike = same or (sig and f["sig"] and (sig.split()[0] == f["sig"].split()[0]
@@ -512,7 +550,12 @@ def post_tool_failure(inp):
         return None
     store = Store(find_root(inp.get("cwd")))
     s = store.session(inp.get("session_id"))
-    err = _error_line(store.scrub(str(inp.get("error") or "")))
+    return _failed(store, s, _work(command)[0], str(inp.get("error") or ""), "PostToolUseFailure")
+
+
+def _failed(store, s, command, shown, event):
+    """Record one failed command; say something only when it is already known or keeps happening."""
+    err = _error_line(store.scrub(shown))
     sig = match.cmd_signature(command)
     clean = store.scrub(command)[:200]
     s["failures"].append({"cmd": clean, "sig": sig, "err": err})
@@ -531,11 +574,11 @@ def post_tool_failure(inp):
     records = store.load()
     known = [r for r in records if r.get("fails") and match.cmd_signature(r["fails"]) == sig]
     if known:
-        return out("PostToolUseFailure", additionalContext="once: this failure is already known here:\n"
+        return out(event, additionalContext="once: this failure is already known here:\n"
                    + bullet([describe(r) for r in known]))
     if len(e["sessions"]) >= 2:
         works = (" Last time `%s` worked." % e["works"]) if e.get("works") else ""
-        return out("PostToolUseFailure", additionalContext=(
+        return out(event, additionalContext=(
             "once: `%s` has now failed in %d sessions of this project (%d times; same kind of error: %s).%s A command "
             "that keeps failing becomes an instruction: when the working way is clear, `once learn` with {\"fails\", "
             "\"works\", \"why\"} so no later session repeats it." % (sig, len(e["sessions"]), e["count"], err, works)))

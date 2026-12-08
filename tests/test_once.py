@@ -178,6 +178,20 @@ class Cleanliness(Project):
         self.assertEqual(self.store.load(), [])  # nothing duplicated into memory
         self.assertIn("two decimals", self.read(".once/history.md"))
 
+    def test_wrong_line_number_never_wipes_an_unrelated_instruction(self):
+        before = self.read("CLAUDE.md")
+        status, msg = self.remember(rule="Heights are printed with three decimals", why="the survey team needs millimetres",
+                                    replaces="CLAUDE.md:3")
+        self.assertEqual(status, "error")
+        self.assertIn("about something else", msg)
+        self.assertIn("CLAUDE.md:8", msg)                      # the line it should have named
+        self.assertEqual(self.read("CLAUDE.md"), before)
+        status, _ = self.remember(rule="Heights are printed with three decimals", why="the survey team needs millimetres",
+                                  replaces="CLAUDE.md:8")
+        self.assertEqual(status, "saved")
+        self.assertIn("Source is in `src/`.", self.read("CLAUDE.md"))
+        self.assertNotIn("two decimals", self.read("CLAUDE.md"))
+
     def test_guarded_update_moves_the_line_out_of_claude_md(self):
         status, _ = self.remember(rule="Use pnpm for installs, never npm", why="lockfile", replaces="CLAUDE.md:5",
                                   guard={"cmd": "npm install"})
@@ -443,6 +457,41 @@ class Failures(Project):
             got = self.hook("PostToolUseFailure", session_id=sid, tool_name="Bash",
                             tool_input={"command": "make deploy"}, error="Exit code 2\nmake: *** No rule to make target")
         self.assertIn("failed in 2 sessions", got["hookSpecificOutput"]["additionalContext"])
+
+    def test_failure_hidden_by_a_pipe_still_becomes_a_lesson_prompt(self):
+        # `npm test | tail` exits 0: the shell reports tail, so the failure arrives as a success
+        self.hook("PostToolUse", tool_name="Bash", tool_input={"command": "npm test 2>&1 | tail -5"},
+                  tool_response={"stdout": "> tidepool test\n\nError: TIDE_TZ is not set.", "stderr": ""})
+        failures = self.store.session(self.sid)["failures"]
+        self.assertEqual([f["cmd"] for f in failures], ["npm test"])
+        got = self.hook("PostToolUse", tool_name="Bash", tool_input={"command": "npm run test:ci 2>&1 | tail -30"},
+                        tool_response={"stdout": "# pass 1\n# fail 0", "stderr": ""})
+        text = got["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("`npm test` failed", text)
+        self.assertIn("`npm run test:ci` now worked", text)
+        self.assertEqual(self.hook("Stop")["decision"], "block")
+
+    def test_piped_output_that_passed_is_not_a_failure(self):
+        self.hook("PostToolUse", tool_name="Bash", tool_input={"command": "npm run test:ci | grep -E 'pass|fail'"},
+                  tool_response={"stdout": "# pass 4\n# fail 0", "stderr": ""})
+        self.hook("PostToolUse", tool_name="Bash", tool_input={"command": "cat build.log | grep Error"},
+                  tool_response={"stdout": "Error: old line in a log", "stderr": ""})
+        self.assertEqual(self.store.session(self.sid)["failures"], [])
+
+    def test_lesson_stops_the_failing_command_when_it_is_piped(self):
+        core.remember(self.store, {"fails": "npm test", "works": "npm run test:ci", "why": "needs TIDE_TZ"})
+        self.assertEqual(self.tool("Bash", command="npm test 2>&1 | tail -20")["permissionDecision"], "deny")
+
+    def test_redirections_do_not_hide_or_invent_anything(self):
+        self.assertEqual(match.split_commands("npm test 2>&1 | tail -5"), ["npm test 2>&1", "tail -5"])
+        self.assertEqual(match.split_commands("make build &> out.log && echo ok"), ["make build &> out.log", "echo ok"])
+        self.assertEqual(match.without_redirects(match.argv("npm test > out.txt 2>&1")), ["npm", "test"])
+        core.remember(self.store, {"fails": "npm test", "works": "npm run test:ci", "why": "needs TIDE_TZ"})
+        self.assertEqual(self.tool("Bash", command="npm test > out.txt 2>&1")["permissionDecision"], "deny")
+        # reading a file with stderr joined is still a read, writing through a redirect is still a write
+        self.assertEqual(match.command_paths(self.dir, "cat src/api/a.js 2>&1"), [("src/api/a.js", False)])
+        self.assertEqual(match.command_paths(self.dir, "cat src/api/a.js 2>/dev/null"), [("src/api/a.js", False)])
+        self.assertEqual(match.command_paths(self.dir, "echo x > src/api/a.js"), [("src/api/a.js", True)])
 
     def test_probes_are_not_failures(self):
         self.hook("PostToolUseFailure", tool_name="Bash", tool_input={"command": "ls nope"}, error="Exit code 1")
