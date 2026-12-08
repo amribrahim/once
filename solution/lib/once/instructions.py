@@ -19,8 +19,17 @@ EXT = (r"(?:py|js|jsx|ts|tsx|mjs|cjs|json|ya?ml|toml|md|sh|bash|zsh|rb|go|rs|jav
        r"dockerfile|mk|ipynb|csv)")
 
 
+_FILES = {}
+
+
 def files(root):
     """Instruction files Claude Code loads for this project, relative paths."""
+    if root not in _FILES:
+        _FILES[root] = _find_files(root)
+    return _FILES[root]
+
+
+def _find_files(root):
     out = []
     for name in ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"):
         if os.path.isfile(os.path.join(root, name)):
@@ -285,7 +294,8 @@ def repair(root, findings):
             continue
         lines = read_lines(root, it["file"])
         i = it["line"] - 1
-        if 0 <= i < len(lines) and it["old"] in lines[i]:
+        # a line that already names the new path is telling the story of the rename: leave it
+        if 0 <= i < len(lines) and it["old"] in lines[i] and it["new"].rstrip("/") not in lines[i]:
             lines[i] = lines[i].replace(it["old"], it["new"])
             write_lines(root, it["file"], lines)
             fixed.append(it)
@@ -300,17 +310,20 @@ def duplicates(root):
     another heading or in another file may mean something there, so it is
     reported for a judgement instead.
     """
-    lines = all_lines(root)
+    lines = all_lines(root)[:800]
+    flat = [re.sub(r"\W+", "", l[2].lower()) for l in lines]
+    sets = [match.words(l[2]) for l in lines]
+    neg = [match.negative(l[2]) for l in lines]
     out = []
     for i in range(len(lines)):
         for j in range(i + 1, len(lines)):
             a, b = lines[i], lines[j]
-            if re.sub(r"\W+", "", a[2].lower()) == re.sub(r"\W+", "", b[2].lower()):
+            if flat[i] == flat[j]:
                 safe = a[0] == b[0] and section_of(a[0], a[1]) == section_of(b[0], b[1])
                 out.append((a, b, safe))
                 continue
-            na, nb = match.words(a[2]), match.words(b[2])
-            if len(na) < 3 or len(nb) < 3 or match.negative(a[2]) != match.negative(b[2]):
+            na, nb = sets[i], sets[j]
+            if len(na) < 3 or len(nb) < 3 or neg[i] != neg[j]:
                 continue
             if len(na & nb) / float(len(na | nb)) >= 0.8:
                 out.append((a, b, False))
@@ -323,13 +336,15 @@ def conflicts(root):
     Only a hint: the same distinctive words, one line negative and one not
     ("Commit to main" / "Never commit to main"). Claude and the person decide.
     """
-    lines = all_lines(root)
+    lines = all_lines(root)[:800]
+    sets = [match.words(l[2]) - match.GENERIC for l in lines]
+    neg = [match.negative(l[2]) for l in lines]
     out = []
     for i in range(len(lines)):
         for j in range(i + 1, len(lines)):
             a, b = lines[i], lines[j]
-            na, nb = match.words(a[2]) - match.GENERIC, match.words(b[2]) - match.GENERIC
-            if len(na) < 2 or len(nb) < 2 or match.negative(a[2]) == match.negative(b[2]):
+            na, nb = sets[i], sets[j]
+            if len(na) < 2 or len(nb) < 2 or neg[i] == neg[j]:
                 continue
             if len(na & nb) / float(min(len(na), len(nb))) >= 0.75 and len(na & nb) >= 2:
                 out.append((a, b))
@@ -374,7 +389,7 @@ NEG_RE = re.compile(r"\b(never|do not|don't|dont|must not|mustn't|no longer|avoi
                     r"prohibited|stop)\b", re.I)
 HEDGE_RE = re.compile(r"\b(unless|except|without|if|when|until|before|after|only|outside|inside|"
                       r"other than|but|locally|in ci|on ci|by hand|manually|directly)\b", re.I)
-EDIT_RE = re.compile(r"\b(edit|modify|change|touch|write|update|alter|commit|hand-edit|delete|remove)\b", re.I)
+EDIT_RE = re.compile(r"\b(edit|modify|change|touch|write to|overwrite|update|alter|hand-edit)\b", re.I)
 PROGRAMS = set("""npm npx pnpm yarn bun pip pip3 pipenv poetry uv python python3 node deno git gh
 docker docker-compose kubectl helm terraform make cargo go mvn gradle rm mv cp chmod chown curl
 wget brew apt apt-get dnf yum composer bundle gem rake dotnet sudo psql mysql redis-cli jest
