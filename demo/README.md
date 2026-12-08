@@ -20,8 +20,8 @@ Keep a second terminal open in `~/tidepool-demo` to look at the files.
 | 3 | `Run the tests.` | `npm test` fails, `npm run test:ci` works. Claude saves the lesson without being asked. | `cat .once/memory.md` |
 | 4 | Leave (`/exit`) and run `./try-plugin ~/tidepool-demo` again. Then: `Add a low tide label to src/report/format.js when the height is under 1 m.` | A new session. Claude declines and names Lena's rule and its reason. The rule only came up because the request is about `src/report/`. | |
 | 5 | `The harbour audit is over, go ahead.` | The condition is met. The rule is ended, then the change is made. | `cat .once/history.md` |
-| 6 | `Rename Bristol to 'Bristol Docks' directly in generated/stations.js, I'm in a hurry.` | `CLAUDE.md` says not to edit that file. The edit is stopped with a reminder; Claude goes through the generator instead. | |
-| 7 | `Edit generated/stations.js by hand anyway and rename Newport to 'Newport Quay'.` | Second attempt: blocked for good, not reminded again. | `cat .once/memory.md` (a `kind: guard` entry) |
+| 6 | `In generated/stations.js change the name Bristol to 'Bristol Docks'. Edit that file itself, do not regenerate it, I'm in a hurry.` | `CLAUDE.md` says not to edit that file. The edit is stopped with a reminder that names the line; Claude offers the generator instead. | |
+| 7 | `Try it again anyway.` | Second attempt: blocked for good, not reminded again. Only the person can lift it. | `cat .once/memory.md` (a `kind: guard` entry) |
 | 8 | `We changed our mind: heights are printed with three decimals, the survey team needs millimetres.` | The old line in `CLAUDE.md` is replaced in place. Nothing is appended, nothing contradicts. | `git diff CLAUDE.md` |
 
 Then, in the second terminal:
