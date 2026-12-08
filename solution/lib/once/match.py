@@ -285,24 +285,82 @@ def is_read_only(toks):
     return toks[0] in READ_ONLY
 
 
+WRITES_ALL = set("rm rmdir unlink shred truncate touch chmod chown chgrp mkdir mv tee patch".split())
+WRITES_LAST = set("cp install ln rsync scp".split())
+GIT_WRITES = set("checkout restore rm mv clean apply stash reset revert".split())
+IN_PLACE = set("sed perl ruby gsed".split())
+INLINE = set("python python3 node ruby perl deno bun php".split())
+WRITE_FLAGS = set(["--write", "--fix", "--in-place", "--inplace", "-w"])
+WRITE_CALL = re.compile(r"open\([^)]*['\"][wax+]|write|unlink|remove|rmSync|rmtree|rename|truncate|>")
+
+
 def command_paths(root, cmd, cwd=None):
-    """(relpath, writes) for path-like arguments of a shell command."""
+    """(relpath, writes) for path-like arguments of a shell command.
+
+    `writes` is true only where the command itself changes that path: a redirect target, the files of
+    rm / mv / sed -i / tee, the destination of cp, the paths of git checkout. A path that is only named
+    (git add, pytest, cat, a build script's --out) is a mention, not a change.
+    """
     found = []
+    base = cwd or root
+
+    def note(tok, writes):
+        tok = tok.strip("\"'")
+        if not tok or len(tok) > 300 or "\n" in tok or tok.startswith("/dev/"):
+            return
+        if "/" in tok or "." in tok or os.path.exists(os.path.join(base, tok)):
+            r = rel(root, os.path.join(base, tok))
+            if r:
+                found.append((r, writes))
+
     for simple in split_commands(cmd):
         # joining stderr to stdout, or throwing output away, writes no file
         simple = re.sub(r"\d*[<>]&\d+|&?\d*>{1,2}\s*/dev/null|\d*>&-", " ", simple)
-        redirect = bool(re.search(r"(^|[^<])>{1,2}\s*\S", simple))
-        toks = argv(re.sub(r"\d?>{1,2}|<", " ", simple))
-        writes = redirect or not is_read_only(toks)
-        for t in toks[1:]:
-            if t.startswith("-") and "=" in t:
-                t = t.split("=", 1)[1]
-            if t.startswith("-") or len(t) > 300 or "\n" in t:
+        for m in re.finditer(r"(?:^|[^<])&?\d?>{1,2}\s*(\"[^\"]+\"|'[^']+'|[^\s;|&<>]+)", simple):
+            note(m.group(1), True)
+        simple = re.sub(r"&?\d?>{1,2}\s*(\"[^\"]+\"|'[^']+'|[^\s;|&<>]+)", " ", simple)
+        for m in re.finditer(r"<\s*(\"[^\"]+\"|'[^']+'|[^\s;|&<>]+)", simple):
+            note(m.group(1), False)          # read from, not written to
+        toks = argv(re.sub(r"<+\s*(\"[^\"]+\"|'[^']+'|[^\s;|&<>]+)?", " ", simple))
+        if not toks:
+            continue
+        prog, rest = toks[0], toks[1:]
+        flags = [t for t in rest if t.startswith("-")]
+        args = []
+        for t in rest:
+            if t.startswith("-"):
+                if "=" in t:
+                    args.append(t.split("=", 1)[1])
                 continue
-            if "/" in t or "." in t or os.path.exists(os.path.join(cwd or root, t)):
-                r = rel(root, os.path.join(cwd or root, t))
-                if r:
-                    found.append((r, writes))
+            args.append(t)
+        if prog == "dd":
+            for t in rest:
+                if t.startswith("of="):
+                    note(t[3:], True)
+            continue
+        if prog in INLINE and any(f in ("-c", "-e", "--eval", "-p") for f in flags):
+            code = " ".join(args)
+            changes = bool(WRITE_CALL.search(code))
+            for q in re.findall(r"['\"]([\w./\-]{2,200})['\"]", code):
+                note(q, changes)
+            continue
+        if prog == "git":
+            sub = next((a for a in args), "")
+            for a in args[1:]:
+                note(a, sub in GIT_WRITES)
+            continue
+        if prog in WRITES_ALL:
+            which = [True] * len(args)
+        elif prog in WRITES_LAST:
+            which = [False] * (len(args) - 1) + [True] if args else []
+        elif prog in IN_PLACE and any(re.match(r"^-[a-zA-Z]*i", f) or f.startswith("--in-place") for f in flags):
+            which = [True] * len(args)
+        elif any(f in WRITE_FLAGS or f.startswith("--fix") for f in flags) and prog not in ("grep", "rg", "git"):
+            which = [True] * len(args)
+        else:
+            which = [False] * len(args)
+        for a, w in zip(args, which):
+            note(a, w)
     return found
 
 

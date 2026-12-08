@@ -117,6 +117,33 @@ class Redaction(Project):
                      "run scripts/run-tests.sh in src/components/UserCard.tsx", "Auth: use OAuth2"):
             self.assertEqual(s.scrub(text), text)
 
+    def test_credentials_on_a_command_line_never_reach_disk(self):
+        typed = {"mysql -u root -pS3cretPw99 shop": "S3cretPw99", "deploy --password Tr0ub4dor": "Tr0ub4dor",
+                 "curl -u admin:Zx9Qp2Lm https://x.test/api": "Zx9Qp2Lm", "docker login -u bob -p Dock3rPass": "Dock3rPass",
+                 "sshpass -p 'My$ecret1' ssh host": "My$ecret1", "redis-cli -a S0meP4ss ping": "S0meP4ss"}
+        for n, (command, secret) in enumerate(sorted(typed.items())):
+            self.hook("PostToolUseFailure", session_id="s%d" % n, tool_name="Bash", tool_input={"command": command},
+                      error="Exit code 1\nAccess denied (using password: %s)" % secret)
+        self.remember(rule="The staging db password Tr0ub4dor must not be rotated before the audit", why="the auditors log in with it")
+        kept = self.kept()
+        for secret in typed.values():
+            self.assertNotIn(secret, kept)
+        s = redact.Scrubber(self.dir)
+        for text in ("docker run -p 8080:80 nginx", "git push -u origin main", "never commit passwords",
+                     "the token expires after 60 minutes", "the api key lives in vault/prod"):
+            self.assertEqual(s.scrub(text), text)
+
+    def test_an_ordinary_config_word_is_not_eaten_out_of_rules(self):
+        self.write(".env", "CACHE_DRIVER=file\nMIGRATIONS=migration\nAPP_NAME=tidepool\nDB_PASSWORD=sunshine\nBUILD_ID=a8Kq29xLm\n")
+        self.write(".env.example", "API_TOKEN=put-your-token-here\nREGION=harbour\n")
+        s = redact.Scrubber(self.dir)
+        rule = "Never edit a migration file by hand in the tidepool harbour repo"
+        self.assertEqual(s.scrub(rule), rule)
+        self.assertEqual(s.scrub("database/migrations/**"), "database/migrations/**")
+        self.assertIn("[redacted:DB_PASSWORD]", s.scrub("it was sunshine all along"))
+        self.assertEqual(s.scrub("sunshineState"), "sunshineState")           # inside a longer word: not the value
+        self.assertIn("[redacted:BUILD_ID]", s.scrub("build a8Kq29xLm failed"))
+
     def test_nothing_secret_reaches_disk(self):
         self.remember(rule="Deploys read the API token " + FAKE_ENV + " from the vault", why="it leaked once: " + FAKE_KEY,
                       said="my password is " + FAKE_PW)
@@ -397,6 +424,82 @@ class Guards(Project):
         with redirect_stdout(buf):
             self.assertEqual(cli.cmd_check(self.store, []), 1)
         self.assertIn("src/api/a.js:1", buf.getvalue())
+
+
+class ShellWrites(Project):
+    """A path guard stops a command that changes the path, not one that only names it."""
+
+    def paths(self, command):
+        return match.command_paths(self.dir, command)
+
+    def test_only_real_changes_count(self):
+        w = lambda c: [p for p, writes in self.paths(c) if writes]
+        self.assertEqual(w("git add generated/out.js"), [])
+        self.assertEqual(w("pytest generated/"), [])
+        self.assertEqual(w("npm run codegen -- --out generated/"), [])
+        self.assertEqual(w("cat generated/out.js | wc -l"), [])
+        self.assertEqual(w("cp generated/out.js /tmp/x.js"), [])
+        self.assertEqual(w("cp src/api/a.js generated/out.js"), ["generated/out.js"])
+        self.assertEqual(w("echo x > generated/out.js"), ["generated/out.js"])
+        self.assertEqual(w("echo x >> generated/out.js 2>&1"), ["generated/out.js"])
+        self.assertEqual(w("rm -f generated/out.js"), ["generated/out.js"])
+        self.assertEqual(w("mv generated/out.js generated/old.js"), ["generated/out.js", "generated/old.js"])
+        self.assertEqual(w("sed -i '' 's/a/b/' generated/out.js")[-1], "generated/out.js")
+        self.assertEqual(w("sed -n 1,5p generated/out.js"), [])
+        self.assertEqual(w("git checkout -- generated/out.js"), ["generated/out.js"])
+        self.assertEqual(w("npx prettier --write generated/out.js"), ["generated/out.js"])
+        self.assertEqual(w("tee generated/out.js < src/api/a.js"), ["generated/out.js"])
+        self.assertEqual(w("node -e \"require('fs').writeFileSync('generated/out.js', 'x')\""), ["generated/out.js"])
+        self.assertEqual(w("node -e \"console.log(require('./generated/out.js'))\""), [])
+
+    def test_naming_a_protected_path_is_not_stopped_and_never_becomes_a_block(self):
+        for command in ("git add generated/out.js", "node generated/out.js", "wc -l generated/out.js", "git add generated/out.js"):
+            self.assertNotEqual(self.tool("Bash", command=command).get("permissionDecision"), "deny")
+        self.assertEqual(self.tool("Bash", command="echo y >> generated/out.js")["permissionDecision"], "deny")
+
+
+class WrittenRules(Project):
+    """Prohibitions already written in CLAUDE.md are watched as they are worded."""
+
+    LINES = """# rules
+
+- Always use pnpm, never npm.
+- Never run `git push --force`.
+- Never use `console.log` in src/.
+- Do not use `yarn`.
+- Never run `npm publish` unless the release manager says so.
+- Use npm ci, not npm install.
+- Prefer small functions; never nest more than three levels.
+- Do not run `rm -rf` on the data folder.
+- Never edit files in `dist/`.
+- Never use `eval()`.
+"""
+
+    def setUp(self):
+        Project.setUp(self)
+        self.write("CLAUDE.md", self.LINES)
+
+    def watched(self):
+        return sorted((w["type"], w["pattern"]) for w in instructions.written_prohibitions(self.dir))
+
+    def test_what_is_read_out_of_the_file(self):
+        self.assertEqual(self.watched(), [("cmd", "git push --force"), ("cmd", "npm"), ("cmd", "yarn"), ("path", "dist/"),
+                                          ("text", "console.log"), ("text", "eval(")])
+
+    def test_a_tool_named_without_backticks_is_stopped(self):
+        self.assertEqual(self.tool("Bash", command="npm install left-pad")["permissionDecision"], "deny")
+        self.assertEqual(self.tool("Bash", command="pnpm install left-pad"), {})
+
+    def test_a_flag_is_found_wherever_it_is_put(self):
+        for command in ("git push -f origin main", "git push origin main --force", "git push --force"):
+            Project.setUp(self); self.write("CLAUDE.md", self.LINES)
+            self.assertEqual(self.tool("Bash", command=command).get("permissionDecision"), "deny", command)
+        self.assertEqual(self.tool("Bash", command="git push origin main"), {})
+        self.assertEqual(self.tool("Bash", command="git push --force-with-lease origin main"), {})
+
+    def test_forbidden_text_is_stopped_only_in_its_folder(self):
+        self.assertEqual(self.tool("Write", file_path="src/api/b.js", content="console.log(1)\n")["permissionDecision"], "deny")
+        self.assertEqual(self.tool("Write", file_path="scripts/debug.js", content="console.log(1)\n"), {})
 
 
 class OnceCommand(Project):

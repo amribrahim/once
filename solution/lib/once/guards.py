@@ -91,6 +91,36 @@ def _matches_example(g, ex):
     return hit_text(g, ex) is not None
 
 
+SHORT = {"--force": "f", "--recursive": "r"}
+
+
+def _shape(toks):
+    words, longs, shorts = [], set(), set()
+    for t in toks:
+        if t.startswith("--"):
+            longs.add(t.split("=", 1)[0])
+        elif t.startswith("-") and len(t) > 1 and not t[1].isdigit():
+            shorts |= set(t[1:])
+        else:
+            words.append(t)
+    return words, longs, shorts
+
+
+def _same_action(want, toks):
+    """`git push --force` is also `git push -f origin main` and `git push origin main --force`."""
+    ww, wl, ws = _shape(want)
+    gw, gl, gs = _shape(toks)
+    if not (wl or ws) or gw[:len(ww)] != ww:
+        return False
+    for flag in wl:
+        if flag not in gl and SHORT.get(flag) not in gs:
+            return False
+    for c in ws:
+        if c not in gs and not any(l in gl for l, short in SHORT.items() if short == c):
+            return False
+    return True
+
+
 def hit_command(g, command):
     t, p = g["type"], g["pattern"]
     simples = match.split_commands(command)
@@ -113,7 +143,7 @@ def hit_command(g, command):
                 continue
             if t == "cmd=" and toks == want:
                 return s
-            if t == "cmd" and toks[:len(want)] == want:
+            if t == "cmd" and (toks[:len(want)] == want or _same_action(want, toks)):
                 return s
     return None
 

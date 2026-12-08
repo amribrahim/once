@@ -396,26 +396,64 @@ wget brew apt apt-get dnf yum composer bundle gem rake dotnet sudo psql mysql re
 vitest pytest tox ruff eslint prettier tsc sed awk sh bash""".split())
 
 
-def written_prohibitions(root):
-    """Bare prohibitions with exactly one backticked thing: something a hook can watch.
+# tools whose bare name in a prohibition can only mean "do not run this"
+SAFE_TOOLS = set("""npm npx pnpm yarn bun pip pip3 pipenv poetry uv conda docker-compose jest vitest mocha
+pytest tox mvn gradle composer bundle brew apt apt-get sudo""".split())
+USE_RE = re.compile(r"\b(use|run|call|invoke|install with|add|leave|write|commit|introduce|log with)\b", re.I)
+SCOPE_RE = re.compile(r"\s+(?:in|under|inside|within)\s+`?((?:[\w.@\-]+/)+[\w.@\-*]*|src|lib|app|tests?)`?(?=[\s.,;:]|$)", re.I)
+BARE_TOOL_RE = re.compile(r"\b(?:never|not|instead of|rather than)\s+(?:use\s+|run\s+)?`?([a-z][a-z0-9\-]+)`?"
+                          r"(?=\s*(?:[.,;:!)]|$|\s(?:for|here|anymore|again|in this)\b))", re.I)
 
-    "Never run `npm install`." -> command.  "Do not edit `generated/`." -> path.
+
+def written_prohibitions(root):
+    """Bare prohibitions a hook can watch, read from the instruction files as they are written.
+
+    "Never run `npm install`."            -> that command
+    "Never use `npm`." / "Use pnpm, never npm."  -> any npm command
+    "Do not edit `generated/`."           -> that path
+    "Never use `console.log` in src/."     -> that text, in files under src/
     Lines with a condition (unless, except, in CI...) are left to judgement.
     """
     out = []
     for f, n, t in all_lines(root):
-        neg = NEG_RE.search(t)
-        spans = TOKEN_RE.findall(t)
-        if not neg or len(spans) != 1 or len(t) > 160 or HEDGE_RE.search(t):
+        if len(t) > 160:
             continue
-        tok = spans[0].strip()
-        if t.find("`" + spans[0] + "`") < neg.start():
-            continue  # "use `pnpm`, never npm": the backticked thing is the good one
-        first = tok.split()[0] if tok.split() else ""
-        if first in PROGRAMS and re.match(r"^[\w@.:/+=\- ]+$", tok):
-            if len(tok.split()) < 2 and first not in ("sudo",):
-                continue  # "never use `npm`" names a tool, not an action
-            out.append({"file": f, "line": n, "text": t, "type": "cmd", "pattern": tok})
-        elif EDIT_RE.search(t) and re.match(r"^[\w@.+\-/*]+$", tok) and ("/" in tok or "." in tok):
-            out.append({"file": f, "line": n, "text": t, "type": "path", "pattern": tok})
+        neg = NEG_RE.search(t)
+        scope = SCOPE_RE.search(t)
+        plain = (t[:scope.start()] + t[scope.end():]) if scope else t
+        where = None
+        if scope:
+            where = [scope.group(1).rstrip(".").rstrip("/*") + "/**"]
+        spans = TOKEN_RE.findall(plain)
+        if HEDGE_RE.search(plain):
+            continue
+        if neg and not spans and scope and EDIT_RE.search(plain) and "`" in scope.group(0):
+            # "Never edit files in `dist/`": the folder is the thing that must not change
+            out.append({"file": f, "line": n, "text": t, "type": "path", "pattern": scope.group(1).rstrip(".")})
+            continue
+        if neg and len(spans) == 1 and plain.find("`" + spans[0] + "`") >= neg.start():
+            tok = spans[0].strip()
+            first = tok.split()[0] if tok.split() else ""
+            after = plain[plain.find("`" + spans[0] + "`") + len(spans[0]) + 2:]
+            qualified = len(re.split(r"[;,.:!?()]|\s[-\u2013\u2014]\s", after)[0].split()) >= 2
+            if first in PROGRAMS and re.match(r"^[\w@.:/+=\- ]+$", tok):
+                if qualified:
+                    continue  # "do not run `rm -rf` on the data folder" forbids less than the bare command
+                if len(tok.split()) >= 2 or first in SAFE_TOOLS:
+                    out.append({"file": f, "line": n, "text": t, "type": "cmd", "pattern": tok})
+                continue
+            if EDIT_RE.search(plain) and re.match(r"^[\w@.+\-/*]+$", tok) and ("/" in tok or "." in tok) and not scope:
+                out.append({"file": f, "line": n, "text": t, "type": "path", "pattern": tok})
+                continue
+            codey = re.match(r"^[\w.$#:@\-]+(?:\(\))?$", tok) and (re.search(r"[._(]", tok) or re.search(r"[a-z][A-Z]", tok))
+            if USE_RE.search(plain) and codey and len(tok) >= 4 and not EDIT_RE.search(plain):
+                out.append({"file": f, "line": n, "text": t, "type": "text",
+                            "pattern": tok[:-1] if tok.endswith("()") else tok, "where": where})
+            continue
+        # "Use pnpm, never npm.": no backticks needed when the thing named is unmistakably a tool
+        m = BARE_TOOL_RE.search(plain)
+        if m and m.group(1).lower() in SAFE_TOOLS and len(spans) <= 1:
+            tool = m.group(1).lower()
+            if not spans or spans[0].strip().split()[0:1] != [tool]:
+                out.append({"file": f, "line": n, "text": t, "type": "cmd", "pattern": tool})
     return out

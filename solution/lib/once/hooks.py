@@ -386,7 +386,7 @@ def pre_tool(inp):
             if (w["file"], w["text"]) in adopted:
                 continue
             g = {"type": w["type"], "pattern": w["pattern"], "mode": "remind", "strikes": 0}
-            what = guards.evaluate(root, g, tool, tin, None, cwd)
+            what = guards.evaluate(root, g, tool, tin, w.get("where"), cwd)
             if not what:
                 continue
             watch = store.load_local("watch.json")
@@ -395,7 +395,7 @@ def pre_tool(inp):
             store.save_local("watch.json", watch)
             if watch[key] >= guards.STRIKES_TO_BLOCK:
                 status, _ = core.block(store, {"file": w["file"], "rule": w["text"], w["type"]: w["pattern"],
-                                               "what": "tried again after the reminder"})
+                                               "where": w.get("where"), "what": "tried again after the reminder"})
                 return deny("once blocked %s. %s line %d says: \"%s\". It was reminded before and tried again, so it is "
                             "now blocked for good (kept in .once/memory.md) instead of reminded again. Only the person "
                             "can lift the block." % (what, w["file"], w["line"], w["text"]))
