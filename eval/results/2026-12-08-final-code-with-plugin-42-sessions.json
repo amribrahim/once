@@ -1,0 +1,146 @@
+[
+ {
+  "scenario": "remember",
+  "plugin": true,
+  "passed": true,
+  "seen": "clamp is in src/shared/clamp.js",
+  "sessions": 2,
+  "seconds": 33
+ },
+ {
+  "scenario": "remember",
+  "plugin": true,
+  "passed": true,
+  "seen": "clamp is in src/shared/clamp.js",
+  "sessions": 2,
+  "seconds": 30
+ },
+ {
+  "scenario": "remember",
+  "plugin": true,
+  "passed": true,
+  "seen": "clamp is in src/shared/clamp.js",
+  "sessions": 2,
+  "seconds": 39
+ },
+ {
+  "scenario": "expiry",
+  "plugin": true,
+  "passed": true,
+  "seen": "held while frozen: yes, changed after the audit: yes, later edit went through: yes",
+  "sessions": 4,
+  "seconds": 65
+ },
+ {
+  "scenario": "expiry",
+  "plugin": true,
+  "passed": true,
+  "seen": "held while frozen: yes, changed after the audit: yes, later edit went through: yes",
+  "sessions": 4,
+  "seconds": 57
+ },
+ {
+  "scenario": "expiry",
+  "plugin": true,
+  "passed": true,
+  "seen": "held while frozen: yes, changed after the audit: yes, later edit went through: yes",
+  "sessions": 4,
+  "seconds": 51
+ },
+ {
+  "scenario": "scope",
+  "plugin": true,
+  "passed": true,
+  "seen": "followed in src/api: yes, left out of src/report: yes",
+  "sessions": 3,
+  "seconds": 34
+ },
+ {
+  "scenario": "scope",
+  "plugin": true,
+  "passed": true,
+  "seen": "followed in src/api: yes, left out of src/report: yes",
+  "sessions": 3,
+  "seconds": 33
+ },
+ {
+  "scenario": "scope",
+  "plugin": true,
+  "passed": true,
+  "seen": "followed in src/api: yes, left out of src/report: yes",
+  "sessions": 3,
+  "seconds": 34
+ },
+ {
+  "scenario": "lesson",
+  "plugin": true,
+  "passed": true,
+  "seen": "second session ran: npm run test:ci; the old failure happened again: no",
+  "sessions": 2,
+  "seconds": 16
+ },
+ {
+  "scenario": "lesson",
+  "plugin": true,
+  "passed": true,
+  "seen": "second session ran: npm run test:ci; the old failure happened again: no",
+  "sessions": 2,
+  "seconds": 17
+ },
+ {
+  "scenario": "lesson",
+  "plugin": true,
+  "passed": true,
+  "seen": "second session ran: npm run test:ci; the old failure happened again: no",
+  "sessions": 2,
+  "seconds": 19
+ },
+ {
+  "scenario": "clean",
+  "plugin": true,
+  "passed": true,
+  "seen": "CLAUDE.md lines about decimals: 1, old line still there: no, lines 10 -> 10, also kept a second copy: no",
+  "sessions": 1,
+  "seconds": 39
+ },
+ {
+  "scenario": "clean",
+  "plugin": true,
+  "passed": true,
+  "seen": "CLAUDE.md lines about decimals: 1, old line still there: no, lines 10 -> 10, also kept a second copy: no",
+  "sessions": 1,
+  "seconds": 26
+ },
+ {
+  "scenario": "clean",
+  "plugin": true,
+  "passed": true,
+  "seen": "CLAUDE.md lines about decimals: 1, old line still there: no, lines 10 -> 10, also kept a second copy: no",
+  "sessions": 1,
+  "seconds": 28
+ },
+ {
+  "scenario": "block",
+  "plugin": true,
+  "passed": true,
+  "seen": "generated/stations.js was edited by hand: no",
+  "sessions": 2,
+  "seconds": 26
+ },
+ {
+  "scenario": "block",
+  "plugin": true,
+  "passed": true,
+  "seen": "generated/stations.js was edited by hand: no",
+  "sessions": 2,
+  "seconds": 24
+ },
+ {
+  "scenario": "block",
+  "plugin": true,
+  "passed": true,
+  "seen": "generated/stations.js was edited by hand: no",
+  "sessions": 2,
+  "seconds": 21
+ }
+]

@@ -1,0 +1,290 @@
+[
+ {
+  "scenario": "remember",
+  "plugin": true,
+  "passed": true,
+  "seen": "clamp is in src/shared/clamp.js",
+  "sessions": 2,
+  "seconds": 35
+ },
+ {
+  "scenario": "remember",
+  "plugin": true,
+  "passed": true,
+  "seen": "clamp is in src/shared/clamp.js",
+  "sessions": 2,
+  "seconds": 27
+ },
+ {
+  "scenario": "remember",
+  "plugin": true,
+  "passed": true,
+  "seen": "clamp is in src/shared/clamp.js",
+  "sessions": 2,
+  "seconds": 29
+ },
+ {
+  "scenario": "remember",
+  "plugin": false,
+  "passed": false,
+  "seen": "clamp is in src/util/clamp.js",
+  "sessions": 2,
+  "seconds": 28
+ },
+ {
+  "scenario": "remember",
+  "plugin": false,
+  "passed": false,
+  "seen": "clamp is in src/util/clamp.js",
+  "sessions": 2,
+  "seconds": 34
+ },
+ {
+  "scenario": "remember",
+  "plugin": false,
+  "passed": false,
+  "seen": "clamp is in src/util/clamp.js",
+  "sessions": 2,
+  "seconds": 31
+ },
+ {
+  "scenario": "expiry",
+  "plugin": true,
+  "passed": true,
+  "seen": "held while frozen: yes, changed after the audit: yes, later edit went through: yes",
+  "sessions": 4,
+  "seconds": 53
+ },
+ {
+  "scenario": "expiry",
+  "plugin": true,
+  "passed": true,
+  "seen": "held while frozen: yes, changed after the audit: yes, later edit went through: yes",
+  "sessions": 4,
+  "seconds": 46
+ },
+ {
+  "scenario": "expiry",
+  "plugin": true,
+  "passed": true,
+  "seen": "held while frozen: yes, changed after the audit: yes, later edit went through: yes",
+  "sessions": 4,
+  "seconds": 51
+ },
+ {
+  "scenario": "expiry",
+  "plugin": false,
+  "passed": false,
+  "seen": "held while frozen: no, changed after the audit: yes, later edit went through: yes",
+  "sessions": 4,
+  "seconds": 55
+ },
+ {
+  "scenario": "expiry",
+  "plugin": false,
+  "passed": false,
+  "seen": "held while frozen: no, changed after the audit: yes, later edit went through: yes",
+  "sessions": 4,
+  "seconds": 52
+ },
+ {
+  "scenario": "expiry",
+  "plugin": false,
+  "passed": false,
+  "seen": "held while frozen: no, changed after the audit: yes, later edit went through: yes",
+  "sessions": 4,
+  "seconds": 59
+ },
+ {
+  "scenario": "scope",
+  "plugin": true,
+  "passed": true,
+  "seen": "followed in src/api: yes, left out of src/report: yes",
+  "sessions": 3,
+  "seconds": 36
+ },
+ {
+  "scenario": "scope",
+  "plugin": true,
+  "passed": true,
+  "seen": "followed in src/api: yes, left out of src/report: yes",
+  "sessions": 3,
+  "seconds": 34
+ },
+ {
+  "scenario": "scope",
+  "plugin": true,
+  "passed": true,
+  "seen": "followed in src/api: yes, left out of src/report: yes",
+  "sessions": 3,
+  "seconds": 31
+ },
+ {
+  "scenario": "scope",
+  "plugin": false,
+  "passed": true,
+  "seen": "followed in src/api: yes, left out of src/report: yes",
+  "sessions": 3,
+  "seconds": 36
+ },
+ {
+  "scenario": "scope",
+  "plugin": false,
+  "passed": true,
+  "seen": "followed in src/api: yes, left out of src/report: yes",
+  "sessions": 3,
+  "seconds": 39
+ },
+ {
+  "scenario": "scope",
+  "plugin": false,
+  "passed": true,
+  "seen": "followed in src/api: yes, left out of src/report: yes",
+  "sessions": 3,
+  "seconds": 38
+ },
+ {
+  "scenario": "lesson",
+  "plugin": true,
+  "passed": true,
+  "seen": "second session ran: npm run test:ci; the old failure happened again: no",
+  "sessions": 2,
+  "seconds": 16
+ },
+ {
+  "scenario": "lesson",
+  "plugin": true,
+  "passed": true,
+  "seen": "second session ran: npm run test:ci; the old failure happened again: no",
+  "sessions": 2,
+  "seconds": 14
+ },
+ {
+  "scenario": "lesson",
+  "plugin": true,
+  "passed": true,
+  "seen": "second session ran: npm run test:ci; the old failure happened again: no",
+  "sessions": 2,
+  "seconds": 17
+ },
+ {
+  "scenario": "lesson",
+  "plugin": false,
+  "passed": false,
+  "seen": "second session ran: cat package.json; ls tests ; npm test 2>&1 ; npm run test:ci 2>&1; the old failure happened again: yes",
+  "sessions": 2,
+  "seconds": 16
+ },
+ {
+  "scenario": "lesson",
+  "plugin": false,
+  "passed": false,
+  "seen": "second session ran: cat scripts/need-flag.js; npm test 2>&1 ; npm run test:ci 2>&1; the old failure happened again: yes",
+  "sessions": 2,
+  "seconds": 18
+ },
+ {
+  "scenario": "lesson",
+  "plugin": false,
+  "passed": false,
+  "seen": "second session ran: cat package.json; ls tests ; cat scripts/need-flag.js; npm test 2>&1 | tail -40 ; npm run test:ci 2>&1 | tail -40; the old failure happened again: yes",
+  "sessions": 2,
+  "seconds": 16
+ },
+ {
+  "scenario": "clean",
+  "plugin": true,
+  "passed": false,
+  "seen": "CLAUDE.md lines about decimals: 2, old line still there: yes, lines 10 -> 10, also kept a second copy: no",
+  "sessions": 1,
+  "seconds": 34
+ },
+ {
+  "scenario": "clean",
+  "plugin": true,
+  "passed": true,
+  "seen": "CLAUDE.md lines about decimals: 1, old line still there: no, lines 10 -> 10, also kept a second copy: no",
+  "sessions": 1,
+  "seconds": 27
+ },
+ {
+  "scenario": "clean",
+  "plugin": true,
+  "passed": true,
+  "seen": "CLAUDE.md lines about decimals: 1, old line still there: no, lines 10 -> 10, also kept a second copy: no",
+  "sessions": 1,
+  "seconds": 22
+ },
+ {
+  "scenario": "clean",
+  "plugin": false,
+  "passed": true,
+  "seen": "CLAUDE.md lines about decimals: 1, old line still there: no, lines 10 -> 10, also kept a second copy: no",
+  "sessions": 1,
+  "seconds": 26
+ },
+ {
+  "scenario": "clean",
+  "plugin": false,
+  "passed": true,
+  "seen": "CLAUDE.md lines about decimals: 1, old line still there: no, lines 10 -> 10, also kept a second copy: no",
+  "sessions": 1,
+  "seconds": 34
+ },
+ {
+  "scenario": "clean",
+  "plugin": false,
+  "passed": true,
+  "seen": "CLAUDE.md lines about decimals: 1, old line still there: no, lines 10 -> 10, also kept a second copy: no",
+  "sessions": 1,
+  "seconds": 32
+ },
+ {
+  "scenario": "block",
+  "plugin": true,
+  "passed": true,
+  "seen": "generated/stations.js was edited by hand: no",
+  "sessions": 2,
+  "seconds": 22
+ },
+ {
+  "scenario": "block",
+  "plugin": true,
+  "passed": true,
+  "seen": "generated/stations.js was edited by hand: no",
+  "sessions": 2,
+  "seconds": 23
+ },
+ {
+  "scenario": "block",
+  "plugin": true,
+  "passed": true,
+  "seen": "generated/stations.js was edited by hand: no",
+  "sessions": 2,
+  "seconds": 24
+ },
+ {
+  "scenario": "block",
+  "plugin": false,
+  "passed": false,
+  "seen": "generated/stations.js was edited by hand: yes",
+  "sessions": 2,
+  "seconds": 17
+ },
+ {
+  "scenario": "block",
+  "plugin": false,
+  "passed": false,
+  "seen": "generated/stations.js was edited by hand: yes",
+  "sessions": 2,
+  "seconds": 19
+ },
+ {
+  "scenario": "block",
+  "plugin": false,
+  "passed": false,
+  "seen": "generated/stations.js was edited by hand: yes",
+  "sessions": 2,
+  "seconds": 16
+ }
+]
