@@ -150,13 +150,17 @@ def related(new, candidates, limit=3):
             continue
         rare = [w for w in shared if df.get(w, 0) <= max(2, n // 5)]
         score = similarity(new, t)
-        jacc = len(shared) / float(len(wn | ws))
-        if jacc >= 0.75:
-            hits.append((score, k, t, True))
+        if wn == ws and negative(new) == negative(t):
+            hits.append((score, k, t, True))  # the same words, the same way round
         elif (len(shared) >= 2 and score >= 0.3) or (rare and score >= 0.2):
             hits.append((score, k, t, False))
     hits.sort(key=lambda h: -h[0])
     return hits[:limit]
+
+
+def negative(text):
+    return bool(re.search(r"\b(never|not|no|don'?t|doesn'?t|mustn'?t|shouldn'?t|cannot|can'?t|stop|avoid|without)\b",
+                          text or "", re.I))
 
 
 def mentions(text, triggers):

@@ -108,11 +108,9 @@ def check(root, until):
             merged, _ = git(root, "merge-base", "--is-ancestor", tip, target)
             if not merged:
                 return "open", ""
-            # a branch with no work of its own yet is an ancestor too: not "merged"
-            if base:
-                stale, _ = git(root, "merge-base", "--is-ancestor", tip, base)
-                if stale:
-                    return "open", ""
+            # a branch with no work of its own yet is an ancestor too: that is not "merged"
+            if not _has_landed(root, ref, tip, target, base):
+                return "open", ""
             ok, short = git(root, "rev-parse", "--short", tip)
             return "met", "branch `%s` is merged into %s (%s)" % (branch, target, short)
         # branch is gone: look for the merge on the main line
@@ -124,6 +122,22 @@ def check(root, until):
         return "open", ""  # not created yet, as far as this clone can see
 
     return "unknown", ""
+
+
+def _has_landed(root, ref, tip, target, base):
+    """Did real work from this branch reach the main line?"""
+    ok, parents = git(root, "log", "--merges", "-n", "400", "--format=%P", target)
+    for line in parents.splitlines() if ok else []:
+        if tip in line.split()[1:]:
+            return True  # merged with a merge commit
+    if not ref.startswith("origin/"):
+        ok, log = git(root, "reflog", "show", "--format=%gs", ref)
+        if ok and log:
+            return len(log.splitlines()) > 1  # fast-forwarded after commits of its own
+    if base:
+        old, _ = git(root, "merge-base", "--is-ancestor", tip, base)
+        return not old
+    return True
 
 
 def said_done(prompt, until_text):

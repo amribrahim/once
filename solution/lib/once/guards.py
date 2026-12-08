@@ -28,7 +28,8 @@ def build(spec):
     if not isinstance(spec, dict):
         raise ValueError("guard must be an object like {\"cmd\": \"npm install\"}")
     gtype = pattern = None
-    for key in ("cmd", "path", "text"):
+    # "text" with a "path" next to it means: this text, in those files (see scope_of)
+    for key in ("cmd", "text", "path"):
         if spec.get(key):
             gtype, pattern = key, spec[key]
             break
@@ -48,6 +49,14 @@ def build(spec):
     if problem:
         raise ValueError(problem)
     return g
+
+
+def scope_of(spec):
+    """Files a text guard is limited to, when the model wrote {"text": ..., "path": ...}."""
+    if isinstance(spec, dict) and spec.get("text") and spec.get("path"):
+        p = spec["path"]
+        return [str(x) for x in p] if isinstance(p, list) else [str(p)]
+    return []
 
 
 def validate(g, block_example=None, allow_example=None):

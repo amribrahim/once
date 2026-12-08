@@ -40,8 +40,8 @@ HISTORY_HEAD = (
 
 KINDS = ("decision", "rule", "lesson", "guard")
 LIST_KEYS = ("where", "when", "anchors")
-ORDER = ("kind", "why", "who", "said", "fails", "works", "where", "when",
-         "until", "guard", "anchors", "for", "moment")
+ORDER = ("kind", "for", "why", "who", "said", "fails", "works", "where", "when",
+         "until", "guard", "anchors", "moment")
 
 SEP = " · "  # " · "
 

@@ -33,12 +33,13 @@ Optional keys, only for what was actually said or is plain from the context:
   "replaces": "<id or file:line>"    it updates or reverses an existing line (that line is replaced, never contradicted)
 
 Also: `once learn` with {"fails": "<command>", "works": "<command>", "why": "..."} · `once end <id> --because "..."` when the person says something no longer applies · `once block` with {"id" or "rule", "cmd" or "path" or "text", "what"} when the person says a rule was broken again · `once why <words>` for who, when, why and history · `once skip` when a flagged message held nothing durable · `once help`.
+A `once` call is always sent alone in its own Bash call, never chained with another command.
 After saving, the person is told in one short line what was kept."""
 
 READ_TOOLS = ("Read", "Glob", "Grep", "NotebookRead", "LS")
 ONCE_RE = re.compile(
     r"^\s*once\s+([a-z][a-z-]*)((?:\s+(?:\"[^\"$`\\\n]*\"|'[^'\n]*'|[\w./:@,=+%\[\]-]+))*)\s*"
-    r"(?:<<-?\s*(['\"])(\w+)\3)?\s*$")
+    r"(?:<<-?\s*(['\"])(\w+)\3|<\s*[\w./@+-]+)?\s*$")
 ASK_FIRST = ("guard", "unblock", "allow", "forget")
 RECORDING = ("remember", "learn", "end", "block", "skip", "keep", "tidy", "repair", "rewrite", "strike")
 PROBES = set("ls cat head tail grep rg find test [ which type stat file wc cd echo pwd diff once".split())
@@ -315,6 +316,10 @@ def pre_tool(inp):
                                     % (sid or "none", _q(root), _q(cli)), tin["command"], count=1)
             return out("PreToolUse", permissionDecision="ask" if sub in ASK_FIRST else "allow",
                        permissionDecisionReason="once: the project memory's own command", updatedInput=new)
+        if re.match(r"^\s*once\s+[a-z]", tin.get("command") or ""):
+            return deny("once: a `once` call goes in a Bash call of its own, with nothing before or after it (no `&&`, "
+                        "`;`, pipes or extra lines after the closing ONCE). Send the same `once` call again by itself, "
+                        "then run the other command separately.")
 
     if tool != "Bash" and tool not in guards.WRITE_TOOLS and tool not in READ_TOOLS:
         return None
@@ -370,7 +375,7 @@ def pre_tool(inp):
             store.save_local("watch.json", watch)
             if watch[key] >= guards.STRIKES_TO_BLOCK:
                 status, _ = core.block(store, {"file": w["file"], "rule": w["text"], w["type"]: w["pattern"],
-                                               "what": "tried %d times after being reminded" % (watch[key] - 1)})
+                                               "what": "tried again after the reminder"})
                 return deny("once blocked %s. %s line %d says: \"%s\". It was reminded before and tried again, so it is "
                             "now blocked for good (kept in .once/memory.md) instead of reminded again. Only the person "
                             "can lift the block." % (what, w["file"], w["line"], w["text"]))

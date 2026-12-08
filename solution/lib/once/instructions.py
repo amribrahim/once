@@ -288,12 +288,13 @@ def duplicates(root):
     for i in range(len(lines)):
         for j in range(i + 1, len(lines)):
             a, b = lines[i], lines[j]
-            na, nb = match.words(a[2]), match.words(b[2])
-            if len(na) < 3 or len(nb) < 3:
-                continue
             if re.sub(r"\W+", "", a[2].lower()) == re.sub(r"\W+", "", b[2].lower()):
                 out.append((a, b, True))
-            elif len(na & nb) / float(len(na | nb)) >= 0.8:
+                continue
+            na, nb = match.words(a[2]), match.words(b[2])
+            if len(na) < 3 or len(nb) < 3 or match.negative(a[2]) != match.negative(b[2]):
+                continue
+            if len(na & nb) / float(len(na | nb)) >= 0.8:
                 out.append((a, b, False))
     return out
 

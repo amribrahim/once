@@ -170,6 +170,8 @@ def remember(store, data):
         try:
             for one in (spec if isinstance(spec, list) else [spec]):
                 rec["guards"].append(guards.build(one))
+                if not rec["where"]:
+                    rec["where"] = guards.scope_of(one)
         except ValueError as e:
             return "error", "Nothing saved: %s." % e
     elif kind == "lesson" and fails and works and fails != works:
@@ -365,6 +367,7 @@ def block(store, data):
                 else:
                     line = instructions.locate(root, key)
     what = (data.get("what") or data.get("because") or "the person said it was broken again").strip()
+    limit = core_where(data, spec)
 
     if r is None and line is not None:
         f, n, text = line
@@ -387,6 +390,8 @@ def block(store, data):
              "who": person_name(root), "on": today(),
              "why": (data.get("why") or "broken more than once (%s)" % what)}
         records.append(r)
+    if limit and not r.get("where") and r.get("kind") != "guard":
+        r["where"] = limit
 
     if g is not None:
         r["guards"] = [x for x in r.get("guards", []) if not (x["type"] == g["type"] and x["pattern"] == g["pattern"])]
@@ -404,6 +409,10 @@ def block(store, data):
     shown = ", ".join("%s `%s`" % (x["type"], x["pattern"]) for x in r["guards"] if x["mode"] == "block")
     return "saved", ("Blocked from now on: [%s] %s\nGuard: %s. The action is stopped before it runs, in every "
                      "session; the reminder is not repeated." % (r["id"], r["title"], shown))
+
+
+def core_where(data, spec):
+    return as_list(data.get("where")) or guards.scope_of(spec)
 
 
 def _need_pattern(text):
