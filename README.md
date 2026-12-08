@@ -21,7 +21,7 @@ A rule that is about to be broken is stopped, and a second attempt becomes a per
 
 ![An edit to a generated file is stopped with a reminder, then blocked for good on the second attempt](docs/guard-blocks-second-attempt.gif)
 
-The whole demo, two real sessions in 2 minutes 23 seconds: [`docs/once-demo.mp4`](docs/once-demo.mp4).
+**Demo video** (two real sessions, 2 minutes 23 seconds): https://youtu.be/cjDNV36l0jM. The same file is in the repo as [`docs/once-demo.mp4`](docs/once-demo.mp4).
 
 ## The idea
 
