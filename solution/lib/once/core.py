@@ -43,7 +43,7 @@ def end(store, records, r, reason, event="ended"):
 def upkeep(store, repair_files=True):
     """Check every lifetime and every reference. Returns what changed, for the notice."""
     root = store.root
-    out = {"ended": [], "unsure": [], "moved": [], "stale": [], "repaired": [], "stale_lines": []}
+    out = {"ended": [], "unsure": [], "moved": [], "stale": [], "repaired": [], "stale_lines": [], "dropped": []}
     if not store.exists() and not instructions.files(root):
         return out
     records = store.load()
@@ -85,6 +85,10 @@ def upkeep(store, repair_files=True):
                       % (it["file"], it["line"], it["old"], it["new"], it["evidence"]))
             out["repaired"].append(it)
         findings = [f for f in findings if not f.get("new")]
+        for gone, kept in instructions.drop_repeats(root):
+            store.log("", "tidied", "%s:%d repeated line %d word for word (\"%s\"); the repeat was removed"
+                      % (gone[0], gone[1], kept[1], gone[2]))
+            out["dropped"].append((gone, kept))
     out["stale_lines"] = findings
     return out
 

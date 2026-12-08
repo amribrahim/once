@@ -84,6 +84,9 @@ def notice_lines(store, notes, records):
     for it in notes["repaired"]:
         done.append("Repaired %s line %d: `%s` is now `%s` (%s)."
                     % (it["file"], it["line"], it["old"], it["new"], it["evidence"]))
+    for gone, kept in notes.get("dropped", []):
+        done.append("Tidied %s: line %d repeated line %d word for word (\"%s\"); the repeat was removed."
+                    % (gone[0], gone[1], kept[1], gone[2][:80]))
     for r, why in notes["stale"]:
         todo.append("Stale: [%s] \"%s\": %s. If it moved, save the corrected rule with \"replaces\": \"%s\"; "
                     "if it is obsolete, `once end %s --because \"...\"`." % (r["id"], r["title"], why, r["id"], r["id"]))
@@ -104,17 +107,17 @@ def housekeeping_lines(store, records):
         todo.append("Unused: [%s] \"%s\" has not mattered once in %d sessions (%d days). Ask the person whether it "
                     "still earns its place: `once end %s --because \"never needed\"` or `once keep %s`."
                     % (r["id"], r["title"], sessions, days, r["id"], r["id"]))
-    dups = instructions.duplicates(store.root)
-    exact = [d for d in dups if d[2]]
-    if exact:
-        a, b, _ = exact[0]
-        todo.append("Duplicate: %s line %d repeats %s line %d (%d exact repeat%s in all). `once tidy` removes them."
-                    % (b[0], b[1], a[0], a[1], len(exact), "" if len(exact) == 1 else "s"))
-    near = [d for d in dups if not d[2]]
-    if near:
-        a, b, _ = near[0]
-        todo.append("Near-duplicate: %s line %d and %s line %d say almost the same; keep one."
-                    % (a[0], a[1], b[0], b[1]))
+    root = store.root
+    for a, b, _ in [d for d in instructions.duplicates(root) if not d[2]][:2]:
+        todo.append("Repeat: %s line %d (\"%s\") says the same as %s line %d. One of them is enough: remove the "
+                    "other with `once rewrite` and {\"file\", \"line\", \"new\": \"\", \"because\"}."
+                    % (b[0], b[1], b[2][:90], a[0], a[1]))
+    for a, b in instructions.conflicts(root)[:2]:
+        da, db = instructions.written_on(root, a[0], a[1]), instructions.written_on(root, b[0], b[1])
+        dated = (" (git: the first was written %s, the second %s)" % (da, db)) if da and db and da != db else ""
+        todo.append("Possible contradiction: %s line %d \"%s\" and %s line %d \"%s\"%s. When it matters, the person "
+                    "says which one holds and the other is replaced in place with `once rewrite`."
+                    % (a[0], a[1], a[2][:90], b[0], b[1], b[2][:90], dated))
     for f, n in instructions.too_long(store.root):
         todo.append("Long: %s is %d lines; instruction files work best under 200." % (f, n))
     return todo
@@ -170,16 +173,33 @@ def session_start(inp):
     if rest:
         seen += ", %d scoped" % rest
     for label, n in (("ended", len(notes["ended"])), ("updated", len(notes["moved"])),
-                     ("repaired in the instruction files", len(notes["repaired"])), ("needing attention", len(todo))):
+                     ("repaired in the instruction files", len(notes["repaired"])),
+                     ("repeated lines removed", len(notes.get("dropped", []))), ("needing attention", len(todo))):
         if n:
             seen += " \u00b7 %d %s" % (n, label)
     for r, evidence in notes["ended"][:3]:
         seen += "\n  ended [%s] \"%s\": %s" % (r["id"], r["title"][:80], evidence)
     for it in notes["repaired"][:3]:
         seen += "\n  %s line %d: `%s` is now `%s`" % (it["file"], it["line"], it["old"], it["new"])
+    for gone, kept in notes.get("dropped", [])[:3]:
+        seen += "\n  %s line %d repeated line %d and was removed" % (gone[0], gone[1], kept[1])
     if records or done or todo:
         result["systemMessage"] = seen
     return result
+
+
+def subagent_start(inp):
+    store = Store(find_root(inp.get("cwd")))
+    muted = set(store.load_local("mute.json").get("ids", []))
+    records = [r for r in store.load() if r["id"] not in muted]
+    here = everywhere(records)
+    if not here:
+        return None
+    text = ("once (this project's memory): agreed earlier with the person and in force for this work:\n"
+            + bullet([describe(r) for r in here]))
+    if scoped(records):
+        text += "\nMore agreements are tied to a folder or a kind of task; each is shown when its folder or task comes up."
+    return out("SubagentStart", additionalContext=text[:9500])
 
 
 # ---- UserPromptSubmit ---------------------------------------------------------
@@ -556,6 +576,7 @@ def stop(inp):
 
 HANDLERS = {
     "SessionStart": session_start,
+    "SubagentStart": subagent_start,
     "UserPromptSubmit": user_prompt,
     "PreToolUse": pre_tool,
     "PostToolUse": post_tool,

@@ -201,23 +201,22 @@ def cmd_keep(store, argv):
 
 
 def cmd_tidy(store, argv):
-    removed = 0
-    while True:
-        exact = [d for d in instructions.duplicates(store.root) if d[2]]
-        if not exact:
-            break
-        a, b, _ = exact[0]
-        instructions.remove_line(store.root, b[0], b[1])
-        store.log("", "tidied", "%s:%d repeated %s:%d (\"%s\"); the repeat was removed" % (b[0], b[1], a[0], a[1], b[2]))
-        print("Removed %s line %d: it repeated %s line %d." % (b[0], b[1], a[0], a[1]))
-        removed += 1
-        if removed > 50:
-            break
-    near = [d for d in instructions.duplicates(store.root) if not d[2]]
-    for a, b, _ in near[:5]:
-        print("Near-duplicate, needs a judgement: %s:%d \"%s\"  ~  %s:%d \"%s\"" % (a[0], a[1], a[2], b[0], b[1], b[2]))
-    if not removed and not near:
-        print("Nothing to tidy: no repeated lines in the instruction files.")
+    root = store.root
+    removed = instructions.drop_repeats(root)
+    for gone, kept in removed:
+        store.log("", "tidied", "%s:%d repeated line %d word for word (\"%s\"); the repeat was removed"
+                  % (gone[0], gone[1], kept[1], gone[2]))
+        print("Removed %s line %d: it repeated line %d word for word." % (gone[0], gone[1], kept[1]))
+    rest = [d for d in instructions.duplicates(root) if not d[2]]
+    for a, b, _ in rest[:5]:
+        print("Says the same, needs a judgement: %s:%d \"%s\"  ~  %s:%d \"%s\"" % (a[0], a[1], a[2], b[0], b[1], b[2]))
+    clash = instructions.conflicts(root)
+    for a, b in clash[:5]:
+        print("May contradict: %s:%d \"%s\" (%s)  <>  %s:%d \"%s\" (%s)"
+              % (a[0], a[1], a[2], instructions.written_on(root, a[0], a[1]) or "?",
+                 b[0], b[1], b[2], instructions.written_on(root, b[0], b[1]) or "?"))
+    if not removed and not rest and not clash:
+        print("Nothing to tidy: no repeated or contradicting lines in the instruction files.")
     return 0
 
 

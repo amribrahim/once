@@ -65,11 +65,21 @@ def marker(line):
     return m.group(1) if m else re.match(r"^\s*", line).group(0)
 
 
+SECTIONS = {}
+
+
+def section_of(relfile, lineno):
+    """The heading a line sits under (filled in by instruction_lines)."""
+    return SECTIONS.get((relfile, lineno), "")
+
+
 def instruction_lines(root, relfile):
     """(lineno, text) for lines that state something: no headings, fences, comments."""
-    out, fenced, protected = [], False, False
+    out, fenced, protected, heading = [], False, False, ""
     for i, raw in enumerate(read_lines(root, relfile), 1):
         s = raw.strip()
+        if s.startswith("#") and not fenced:
+            heading = s.lstrip("#").strip()
         if s.startswith("```") or s.startswith("~~~"):
             fenced = not fenced
             continue
@@ -83,6 +93,7 @@ def instruction_lines(root, relfile):
         text = strip_marker(raw)
         if len(text) >= 8:
             out.append((i, text))
+            SECTIONS[(relfile, i)] = heading
     return out
 
 
@@ -282,14 +293,21 @@ def repair(root, findings):
 
 
 def duplicates(root):
-    """Pairs of instruction lines that say the same thing: [(a, b, exact)]."""
+    """Pairs of instruction lines that say the same thing: [(a, b, exact)].
+
+    exact=True only for a word-for-word repeat in the same file under the same
+    heading: that one can be dropped without losing anything. A repeat under
+    another heading or in another file may mean something there, so it is
+    reported for a judgement instead.
+    """
     lines = all_lines(root)
     out = []
     for i in range(len(lines)):
         for j in range(i + 1, len(lines)):
             a, b = lines[i], lines[j]
             if re.sub(r"\W+", "", a[2].lower()) == re.sub(r"\W+", "", b[2].lower()):
-                out.append((a, b, True))
+                safe = a[0] == b[0] and section_of(a[0], a[1]) == section_of(b[0], b[1])
+                out.append((a, b, safe))
                 continue
             na, nb = match.words(a[2]), match.words(b[2])
             if len(na) < 3 or len(nb) < 3 or match.negative(a[2]) != match.negative(b[2]):
@@ -297,6 +315,48 @@ def duplicates(root):
             if len(na & nb) / float(len(na | nb)) >= 0.8:
                 out.append((a, b, False))
     return out
+
+
+def conflicts(root):
+    """Pairs of lines about the same thing that point opposite ways: [(a, b)].
+
+    Only a hint: the same distinctive words, one line negative and one not
+    ("Commit to main" / "Never commit to main"). Claude and the person decide.
+    """
+    lines = all_lines(root)
+    out = []
+    for i in range(len(lines)):
+        for j in range(i + 1, len(lines)):
+            a, b = lines[i], lines[j]
+            na, nb = match.words(a[2]) - match.GENERIC, match.words(b[2]) - match.GENERIC
+            if len(na) < 2 or len(nb) < 2 or match.negative(a[2]) == match.negative(b[2]):
+                continue
+            if len(na & nb) / float(min(len(na), len(nb))) >= 0.75 and len(na & nb) >= 2:
+                out.append((a, b))
+    return out
+
+
+def written_on(root, relfile, lineno):
+    """The day git says a line was last written, or ''."""
+    ok, out = git(root, "blame", "-L", "%d,%d" % (lineno, lineno), "--porcelain", "--", relfile)
+    m = re.search(r"^author-time (\d+)", out, re.M) if ok else None
+    if not m:
+        return ""
+    import datetime
+    return datetime.date.fromtimestamp(int(m.group(1))).isoformat()
+
+
+def drop_repeats(root):
+    """Remove word-for-word repeats (same file, same heading). Returns [(removed, kept)]."""
+    removed = []
+    for _ in range(50):
+        exact = [d for d in duplicates(root) if d[2]]
+        if not exact:
+            break
+        a, b, _safe = exact[0]
+        remove_line(root, b[0], b[1])
+        removed.append((b, a))
+    return removed
 
 
 def too_long(root, limit=200):

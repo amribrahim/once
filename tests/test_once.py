@@ -193,11 +193,29 @@ class Cleanliness(Project):
         self.assertEqual([(r["id"], r["title"]) for r in recs], [("r1", "Deploy on Tuesdays")])
         self.assertIn("Fridays", self.read(".once/history.md"))
 
-    def test_tidy_removes_exact_repeats(self):
+    def test_word_for_word_repeat_is_removed_at_session_start(self):
         self.write("CLAUDE.md", CLAUDE_MD + "- Never run `npm publish`.\n")
-        with redirect_stdout(io.StringIO()):
-            cli.cmd_tidy(self.store, [])
+        ctx = self.hook("SessionStart", source="startup")["hookSpecificOutput"]["additionalContext"]
         self.assertEqual(self.read("CLAUDE.md").count("npm publish"), 1)
+        self.assertIn("Tidied CLAUDE.md", ctx)
+
+    def test_repeat_under_another_heading_is_reported_not_removed(self):
+        self.write("CLAUDE.md", CLAUDE_MD + "\n## Backend\n\n- Never run `npm publish`.\n")
+        ctx = self.hook("SessionStart", source="startup")["hookSpecificOutput"]["additionalContext"]
+        self.assertEqual(self.read("CLAUDE.md").count("npm publish"), 2)
+        self.assertIn("Repeat: CLAUDE.md line", ctx)
+
+    def test_opposite_lines_are_flagged_with_their_dates(self):
+        self.write("CLAUDE.md", CLAUDE_MD + "- Never use npm for installing packages.\n")
+        ctx = self.hook("SessionStart", source="startup")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("Possible contradiction", ctx)
+
+    def test_subagents_are_told_what_holds_everywhere(self):
+        self.remember(rule="All dates are ISO 8601", why="the US team misread 03/04")
+        self.remember(rule="Throw TideError", why="clean messages", where=["src/api/**"])
+        ctx = self.hook("SubagentStart", agent_type="general-purpose")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("ISO 8601", ctx)
+        self.assertNotIn("TideError", ctx)
 
 
 class Lifetimes(Project):
