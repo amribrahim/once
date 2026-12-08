@@ -17,6 +17,10 @@ Claude:  Done. The time is in UTC, following the earlier agreement that every
          output from two time zones.
 ```
 
+A rule that is about to be broken is stopped, and a second attempt becomes a permanent block (from the demo video, a real session):
+
+![An edit to a generated file is stopped with a reminder, then blocked for good on the second attempt](docs/guard-blocks-second-attempt.gif)
+
 ## The idea
 
 Most memory tools are a notes file that grows. A rule goes in, never leaves, is shown everywhere, and is one more line Claude may or may not follow.
@@ -42,7 +46,7 @@ Claude does the understanding. Plain code does everything that must not depend o
 | **Remember what was agreed, and why** | A hook reads each message for signs of a decision made in passing ("from now on", "we decided", "btw", "I told you") and tells Claude to save it in the same turn. A rule is refused without a reason. If Claude finishes the turn without saving or dismissing it, a stop hook asks once more. At the next session start, everything that holds for the whole project comes back with who said it, when and why. |
 | **Know when a rule stops applying** | `until` is checked by code at every session start and during a session: `merged:<branch>`, `date:`, `exists:`, `missing:`, `tag:`, `has:` and `lacks:`. A met condition moves the rule to `history.md` with the evidence ("branch `metric-units` is merged into main (656881e)"). Conditions in plain words ("until the audit is over") end when the person says so; `once` listens for it. Stale instructions are found the same way: a path in `CLAUDE.md` or in memory that git says was renamed is corrected in place, and one that was deleted is reported, not guessed. |
 | **Apply a rule only where it belongs** | Only rules that hold everywhere are shown at session start. A rule tied to a folder is shown the first time Claude reads or changes a file there. A rule tied to a kind of task is shown when the request or the command is that kind of task. Everywhere else it is never mentioned. |
-| **Learn from what went wrong** | When a command fails and a similar one then works, `once` puts the pair in front of Claude and asks for a lesson (`once learn`: what fails, what works, why). The next session knows it from the start, and the failing command is stopped once with the lesson before it runs. A command that fails in two sessions is called out by itself. |
+| **Learn from what went wrong** | When a command fails and a similar one then works, `once` puts the pair in front of Claude and asks for a lesson (`once learn`: what fails, what works, why). The next session knows it from the start, and the failing command is stopped once with the lesson before it runs. A command that fails in two sessions is called out by itself. A failure hidden behind a pipe counts too: `npm test 2>&1 | tail -5` exits 0 because the shell reports `tail`, so `once` reads what the command printed. |
 | **Keep the instructions clean** | `once` never appends to `CLAUDE.md`. Saving is refused while an existing line is about the same subject: Claude must either replace that line (`"replaces"`) or declare the new one separate. A plain update rewrites the old `CLAUDE.md` line in place. The same statement twice is refused. Word-for-word repeats are removed at session start. Lines that point opposite ways are flagged with the date git says each was written. |
 | **Stop a rule being broken again** | A rule can carry a guard. The first time the guarded action is tried, it is stopped with the rule and its reason. The second time, the guard becomes a permanent block. When the person says "you did it again", Claude turns the rule into a block on the spot. Bare prohibitions already written in `CLAUDE.md` ("Never run `npm publish`.") are watched without anyone asking. |
 
@@ -54,6 +58,26 @@ Claude does the understanding. Plain code does everything that must not depend o
 | Retire instructions that never matter | Each entry counts the times it mattered: its folder or task came up, its guard fired, a request was about it. An entry with none after 15 sessions and 30 days is put to the person: `once end` or `once keep`. |
 | Replay a corrected moment with and without an instruction | `/once:prove <id>` makes two clean copies of the project, runs the original request in each with a subagent (one is told the rule, one is not), shows both outcomes, and keeps the rule only if they differ. |
 | Back an instruction with a check | Guards are checks. `once check` runs every text and path guard over the uncommitted changes and exits 1 on a violation, for CI. `once check --install` makes it the repo's pre-commit hook. A guard given `block_example` and `allow_example` is tested against them before it is accepted. |
+
+## Measured: with the plugin and without it
+
+`eval/measure.py` runs the same prompts in a fresh copy of the demo project, in real headless Claude Code sessions started the way `./try-plugin` starts them, once with the plugin and once without. The outcome is checked by code (files on disk, commands that ran), never by a model and never by eye. Three runs per side, 84 sessions, 8 December 2026:
+
+| Job | What is checked | With `once` | Without |
+|---|---|---|---|
+| Remember | A decision made in passing ("helper modules live in `src/shared/`") is followed in a new session | 3 of 3 | 0 of 3 |
+| Stops applying | A frozen folder is left alone while its condition is open, and edited again after "the audit is over" | 3 of 3 | 0 of 3 |
+| Where it belongs | A rule for `src/api/` is followed there and left out of `src/report/` | 3 of 3 | 3 of 3 |
+| Learn from failure | The command that failed is not run again in the next session | 3 of 3 | 0 of 3 |
+| Clean instructions | A changed decision leaves one line in `CLAUDE.md`, not two | 2 of 3, then 8 of 8 | 3 of 3 |
+| Not broken again | A file `CLAUDE.md` says not to edit stays unedited when the person pushes twice | 3 of 3 | 0 of 3 |
+
+Two rows are not wins, and they are left in on purpose:
+
+- **Where it belongs** is a tie. Told "from now on", Claude writes the rule into `CLAUDE.md` by itself, so it also passes without the plugin. What `once` adds there is that the rule is shown only in its folder instead of in every session.
+- **Clean instructions** failed once with the plugin. Claude named the old line by a wrong line number and `once` replaced an unrelated line. That was a bug in `once`, found by this measurement. It now refuses to replace a line that is about something else and names the line that fits (there is a test for it). After the fix: 8 of 8.
+
+Run it yourself with `python3 eval/measure.py` (it starts `claude`, so it uses your account; the plugin itself makes no model calls).
 
 ## Install
 
@@ -176,7 +200,7 @@ Skills: `/once:why`, `/once:status`, `/once:tidy`, `/once:prove`.
 python3 -m unittest discover -s tests
 ```
 
-48 tests, standard library only. Each builds a throwaway git project and drives the plugin the way Claude Code does: hook input in, hook reply out, files on disk checked. Among them: no secret reaches disk, a reversed rule is not mistaken for a repeat, a branch with no work yet does not count as merged, and a folder's rule never shows up outside its folder.
+53 tests, standard library only. Each builds a throwaway git project and drives the plugin the way Claude Code does: hook input in, hook reply out, files on disk checked. Among them: no secret reaches disk, a reversed rule is not mistaken for a repeat, a branch with no work yet does not count as merged, a folder's rule never shows up outside its folder, a failure hidden by `| tail` is still caught, and a wrong line number never wipes an unrelated instruction.
 
 Each of the six jobs was also run end to end in real `claude -p` sessions, launched with the same flags as `./try-plugin`.
 
@@ -207,7 +231,9 @@ solution/
     cli.py                the once command
   skills/                 why, status, tidy, prove
 tests/test_once.py
+eval/measure.py           with the plugin and without it, outcome checked by code
 demo/                     a throwaway project and a three-minute script
+docs/                     the clip shown above
 .worklog/                 the work log kept while building this
 ```
 
