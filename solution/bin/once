@@ -1,0 +1,14 @@
+#!/bin/sh
+# once: the project memory's command line. See `once help`.
+self=$0
+while [ -L "$self" ]; do
+  link=$(readlink "$self")
+  case $link in /*) self=$link ;; *) self=$(dirname "$self")/$link ;; esac
+done
+root=$(cd "$(dirname "$self")/.." && pwd)
+. "$root/hooks/python.sh"
+if [ -z "$ONCE_PY" ]; then
+  echo "once needs python3 (3.6 or newer), which was not found on this machine. Nothing was saved." >&2
+  exit 1
+fi
+exec "$ONCE_PY" "$root/lib/main.py" cli -- "$@"

@@ -1,0 +1,353 @@
+"""Deterministic matching: paths, task words, shell commands, similar lines, cues.
+
+No model is called anywhere in once. The session's own Claude does the
+reading and judging; this module only decides when to put which facts in
+front of it.
+"""
+
+import os
+import re
+import shlex
+
+# ---- paths ---------------------------------------------------------------
+
+
+def rel(root, path):
+    """Path relative to the project root, posix style. None if outside."""
+    if not path:
+        return None
+    p = path if os.path.isabs(path) else os.path.join(root, path)
+    p = os.path.normpath(p)
+    root = os.path.normpath(root)
+    for a, b in ((p, root), (os.path.realpath(p), os.path.realpath(root))):
+        if a == b:
+            return "."
+        if a.startswith(b + os.sep):
+            return a[len(b) + 1:].replace(os.sep, "/")
+    return None
+
+
+def glob_re(pattern):
+    pattern = pattern.strip().replace("\\", "/")
+    while pattern.startswith("./"):
+        pattern = pattern[2:]
+    if pattern in ("", ".", "/", "**", "*"):
+        return re.compile(r".*")
+    bare = pattern.rstrip("/")
+    wild = any(c in bare for c in "*?[")
+    out, i = [], 0
+    while i < len(bare):
+        c = bare[i]
+        if bare.startswith("**/", i):
+            out.append(r"(?:.*/)?")
+            i += 3
+        elif bare.startswith("**", i):
+            out.append(r".*")
+            i += 2
+        elif c == "*":
+            out.append(r"[^/]*")
+            i += 1
+        elif c == "?":
+            out.append(r"[^/]")
+            i += 1
+        else:
+            out.append(re.escape(c))
+            i += 1
+    body = "".join(out)
+    if "/" not in bare and wild:
+        body = r"(?:.*/)?" + body  # `*.sql` matches at any depth, like gitignore
+    # a plain name or a directory also covers everything under it
+    tail = r"(?:/.*)?" if (not wild or pattern.endswith("/")) else ""
+    return re.compile("^" + body + tail + "$")
+
+
+def path_matches(relpath, patterns):
+    if relpath is None:
+        return False
+    for p in patterns or []:
+        try:
+            if glob_re(p).match(relpath):
+                return True
+        except re.error:
+            continue
+    return False
+
+
+# ---- words ---------------------------------------------------------------
+
+STOP = set("""a an the and or but if then else for to of in on at by with from into
+is are was were be been being it its this that these those there here as not no
+do does did done doing have has had having will would can could should shall may
+might must we you i they he she our your my their me us them so than too very
+just also only any all some each every when where which who whom what why how
+use using used uses make makes made run runs running get gets want need needs
+please let lets now new one two about over under out up down off again still
+always never dont don't doesnt cant won't wont isnt aren't arent etc via per
+because since until while unless instead rather before after during like thing
+things way ways stuff ok okay yes no sure thanks thank""".split())
+
+
+def stem(w):
+    for suf in ("ations", "ation", "ingly", "ings", "ing", "ies", "ed", "es", "s"):
+        if w.endswith(suf) and len(w) - len(suf) >= 3:
+            w = w[:-len(suf)]
+            if suf == "ies":
+                w += "y"
+            break
+    if len(w) > 4 and w.endswith("e"):
+        w = w[:-1]
+    return w
+
+
+def words(text):
+    """Distinctive stemmed words of a text."""
+    out = set()
+    for w in re.findall(r"[A-Za-z0-9_][A-Za-z0-9_.+#/\-]*", (text or "").lower()):
+        w = w.strip(".-/")
+        if len(w) < 2 or w in STOP:
+            continue
+        out.add(stem(w))
+        for part in re.split(r"[/._\-]", w):
+            if len(part) >= 3 and part not in STOP:
+                out.add(stem(part))
+    return out
+
+
+def similarity(a, b):
+    """0..1. How much two instruction lines talk about the same thing."""
+    wa, wb = words(a), words(b)
+    if not wa or not wb:
+        return 0.0
+    inter = len(wa & wb)
+    return 0.5 * inter / float(min(len(wa), len(wb))) + 0.5 * inter / float(len(wa | wb))
+
+
+def related(new, candidates, limit=3):
+    """Candidates that may be the same subject as `new`.
+
+    candidates: list of (key, text). Returns [(score, key, text, same)] where
+    same=True means it says (nearly) the same thing already.
+    A single shared word counts when that word is rare among the candidates.
+    """
+    wn = words(new)
+    if not wn:
+        return []
+    cw = [(k, t, words(t)) for k, t in candidates]
+    df = {}
+    for _, _, ws in cw:
+        for w in ws:
+            df[w] = df.get(w, 0) + 1
+    n = max(len(cw), 1)
+    hits = []
+    for k, t, ws in cw:
+        shared = wn & ws
+        if not shared:
+            continue
+        rare = [w for w in shared if df.get(w, 0) <= max(2, n // 5)]
+        score = similarity(new, t)
+        jacc = len(shared) / float(len(wn | ws))
+        if jacc >= 0.75:
+            hits.append((score, k, t, True))
+        elif (len(shared) >= 2 and score >= 0.3) or (rare and score >= 0.15):
+            hits.append((score, k, t, False))
+    hits.sort(key=lambda h: -h[0])
+    return hits[:limit]
+
+
+def mentions(text, triggers):
+    """Which task words (`when`) a prompt or command brings up."""
+    if not text or not triggers:
+        return []
+    low = text.lower()
+    tw = words(text)
+    hit = []
+    for trig in triggers:
+        t = trig.strip().lower()
+        if not t:
+            continue
+        if " " in t or not re.match(r"^[a-z0-9]+$", t):
+            if t in low:
+                hit.append(trig)
+                continue
+            parts = words(t)
+            if parts and parts <= tw:
+                hit.append(trig)
+        elif stem(t) in tw or re.search(r"\b%s" % re.escape(t), low):
+            hit.append(trig)
+    return hit
+
+
+# ---- shell ---------------------------------------------------------------
+
+WRAPPERS = set(["sudo", "command", "time", "env", "nohup", "exec", "nice", "builtin", "then", "do", "!"])
+READ_ONLY = set("""cat ls head tail less more grep rg ag find fd wc file stat du df tree
+diff cmp which whereis type echo printf pwd test [ cd git-diff git-log git-show git-status
+git-blame git-grep git-ls-files bat jq yq sort uniq cut awk nl od xxd strings md5 md5sum
+shasum sha256sum realpath dirname basename open code""".split())
+
+
+def split_commands(cmd):
+    """Best-effort list of the simple commands inside a shell line."""
+    out, buf, q, i, n = [], [], None, 0, len(cmd or "")
+    cmd = cmd or ""
+
+    def flush():
+        s = "".join(buf).strip()
+        if s:
+            out.append(s)
+        del buf[:]
+
+    while i < n:
+        c = cmd[i]
+        if q:
+            if c == "\\" and q == '"' and i + 1 < n:
+                buf.append(cmd[i:i + 2])
+                i += 2
+                continue
+            if c == q:
+                q = None
+            buf.append(c)
+        elif c in "'\"":
+            q = c
+            buf.append(c)
+        elif c == "\\" and i + 1 < n:
+            buf.append(cmd[i:i + 2])
+            i += 1
+        elif cmd.startswith("&&", i) or cmd.startswith("||", i):
+            flush()
+            i += 1
+        elif c in ";|&\n":
+            flush()
+        elif cmd.startswith("$(", i):
+            flush()
+            i += 1
+        elif c in "()`{}":
+            flush()
+        else:
+            buf.append(c)
+        i += 1
+    flush()
+    more = []
+    for s in out:
+        m = re.match(r"^(?:\S*/)?(?:ba|z|da)?sh\s+(?:-\w+\s+)*-\w*c\s+(['\"])(.*)\1\s*$", s, re.S)
+        if m:
+            more.extend(split_commands(m.group(2)))
+    return out + more
+
+
+def argv(simple):
+    """Tokens of a simple command with env assignments and wrappers dropped."""
+    try:
+        toks = shlex.split(simple, posix=True)
+    except ValueError:
+        toks = simple.split()
+    while toks and (re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", toks[0]) or toks[0] in WRAPPERS):
+        toks = toks[1:]
+    if toks:
+        toks[0] = os.path.basename(toks[0]) or toks[0]
+    return toks
+
+
+def is_read_only(toks):
+    if not toks:
+        return True
+    if toks[0] == "git" and len(toks) > 1:
+        return ("git-" + toks[1]) in READ_ONLY
+    if toks[0] == "sed":
+        return not any(t.startswith("-i") or t == "--in-place" for t in toks)
+    return toks[0] in READ_ONLY
+
+
+def command_paths(root, cmd, cwd=None):
+    """(relpath, writes) for path-like arguments of a shell command."""
+    found = []
+    for simple in split_commands(cmd):
+        redirect = bool(re.search(r"(^|[^<])>{1,2}\s*\S", simple))
+        toks = argv(re.sub(r"\d?>{1,2}|<", " ", simple))
+        writes = redirect or not is_read_only(toks)
+        for t in toks[1:]:
+            if t.startswith("-") and "=" in t:
+                t = t.split("=", 1)[1]
+            if t.startswith("-") or len(t) > 300 or "\n" in t:
+                continue
+            if "/" in t or "." in t or os.path.exists(os.path.join(cwd or root, t)):
+                r = rel(root, os.path.join(cwd or root, t))
+                if r:
+                    found.append((r, writes))
+    return found
+
+
+def cmd_signature(cmd):
+    """A stable, value-free name for 'the same command': program plus subcommand words."""
+    simples = split_commands(cmd)
+    if not simples:
+        return ""
+    toks = argv(simples[-1] if simples[0].startswith("cd ") and len(simples) > 1 else simples[0])
+    sig = []
+    for t in toks[:4]:
+        if t.startswith("-") or "/" in t or "=" in t or len(t) > 30:
+            break
+        sig.append(t)
+    return " ".join(sig) or (toks[0] if toks else "")
+
+
+# ---- cues in what the person says -----------------------------------------
+
+STRONG = [
+    r"\bfrom now on\b", r"\bgoing forward\b", r"\bfrom here on\b", r"\bin (?:the )?future\b",
+    r"\bremember (?:that|this|to|we|i)\b", r"\bkeep in mind\b", r"\bdon'?t forget\b",
+    r"\bfor future reference\b", r"\bnote (?:that|for)\b", r"\bfyi\b", r"\bbtw\b", r"\bby the way\b",
+    r"\bwe(?:'ve| have)? (?:decided|agreed|settled|standardi[sz]ed|switched|moved|migrated)\b",
+    r"\bwe(?:'re| are) (?:going with|using|switching|moving|migrating|sticking)\b",
+    r"\bwe (?:always|never|only|don'?t|do not|no longer|use|prefer|ship|deploy|release)\b",
+    r"\blet'?s (?:go with|use|stick|keep|not|always|never|switch|standardi[sz]e|agree)\b",
+    r"\b(?:the|our|a) (?:rule|convention|policy|standard|agreement|decision) (?:is|here|for)\b",
+    r"(?:^|[.!?;:,]\s+|\b(?:you|we|i|must|should|please|to|and|but)\s+)(?:always|never)\b",
+    r"\bdon'?t ever\b", r"\bno longer\b", r"\bnot? .{0,30}any ?more\b",
+    r"\bstop (?:using|doing|adding|writing|running|putting|calling|creating|making)\b",
+    r"\buntil (?:we|the|it|i|that|then|further|after|v?\d)\b", r"\bfor now\b", r"\bas long as\b",
+    r"\bfor the time being\b", r"\btemporar(?:y|ily)\b", r"\bonce (?:the|we|it) .{2,40} (?:is|are|has|have|lands?|ships?|merges?)\b",
+    r"\bi (?:told|asked) you\b", r"\bas i said\b", r"\bi(?:'ve| have) (?:said|told|asked)\b",
+    r"\bhow many times\b", r"\byou keep\b", r"\bnot again\b", r"\bagain[?!]", r"\byet again\b",
+    r"\bevery time\b", r"\bin this (?:folder|directory|package|module|repo|project|codebase)\b.{0,40}\b(?:use|always|never|must|should|don'?t)\b",
+]
+WEAK = [
+    r"\bshould(?:n'?t)?\b", r"\bmust(?:n'?t)?\b", r"\bprefer(?:s|red)?\b", r"\binstead\b",
+    r"\brather than\b", r"\bmake sure\b", r"\bdon'?t\b", r"\bdo not\b", r"\bonly\b",
+    r"\bactually\b", r"\bnot like that\b", r"\bthat'?s wrong\b", r"\bwrong\b", r"\bbecause\b",
+    r"\bturns out\b", r"\bthe (?:real|actual|right|correct) (?:way|command|reason)\b",
+    r"\bneeds? to be\b", r"\bhas to\b", r"\bhave to\b", r"\bsupposed to\b", r"\bwe use\b",
+    r"\bdecid(?:e|ed|ing)\b", r"\bagree(?:d)?\b",
+]
+COMPLAINT = [
+    r"\bi (?:told|asked) you\b", r"\bhow many times\b", r"\byou keep\b", r"\bnot again\b",
+    r"\bagain[?!]", r"\byet again\b", r"\byou (?:did|broke|ignored|forgot) (?:it|that|this|the rule)\b.{0,20}\bagain\b",
+    r"\b(?:did|broke|done|ignored|forgot) (?:it|that|this) again\b", r"\bevery (?:single )?time\b",
+    r"\bkeeps? (?:happening|doing|breaking|getting broken)\b", r"\bstop (?:doing|breaking|ignoring)\b",
+    r"\bas i said\b", r"\bi(?:'ve| have) (?:said|told you|asked)\b", r"\bsecond time\b", r"\bthird time\b",
+    r"\bbroke(?:n)? (?:the|that|this|our) rule\b",
+]
+DONE = (r"\b(?:is|are|has|have|was|were|got|just|now|finally|already)?\s*(?:done|finished|complete[d]?|"
+        r"landed|merged|shipped|released|live|over|out|closed|resolved|fixed|deployed|gone|removed|"
+        r"deleted|dropped|upgraded|migrated|ended|expired|lifted|approved|signed off)\b")
+ASKS_WHY = r"\b(?:why|who|when)\b.{0,60}\b(?:did|do|does|are|is|was|were|decide[d]?|agree[d]?|choose|chose|pick(?:ed)?|use|using)\b|\bwhat did we (?:decide|agree|say)\b|\breason (?:for|behind|we)\b"
+
+
+def _find(patterns, text):
+    for p in patterns:
+        m = re.search(p, text, re.I | re.M)
+        if m:
+            return m.group(0).strip(" \n.,;:!?")
+    return None
+
+
+def cues(prompt):
+    """What kind of durable thing a message might hold. Cheap, wide, never final."""
+    text = (prompt or "")[:6000]
+    return {
+        "strong": _find(STRONG, text),
+        "weak": _find(WEAK, text),
+        "complaint": _find(COMPLAINT, text),
+        "done": bool(re.search(DONE, text, re.I)),
+        "asks_why": bool(re.search(ASKS_WHY, text, re.I)),
+    }

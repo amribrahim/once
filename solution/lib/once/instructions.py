@@ -1,0 +1,345 @@
+"""The project's own instruction files: CLAUDE.md, .claude/rules, AGENTS.md.
+
+once never appends to them. It only makes them cleaner: replaces a line that
+is out of date, removes a line that moved or ended, repairs a path that was
+renamed, drops an exact duplicate.
+"""
+
+import json
+import os
+import re
+
+from . import match
+from .store import git
+
+SKIP = set([".git", "node_modules", ".venv", "venv", "dist", "build", "target", "vendor",
+            "__pycache__", ".next", ".once", ".idea", ".tox", "coverage", ".cache"])
+EXT = (r"(?:py|js|jsx|ts|tsx|mjs|cjs|json|ya?ml|toml|md|sh|bash|zsh|rb|go|rs|java|kt|swift|c|h|cc|cpp|hpp|"
+       r"cs|php|sql|css|scss|html|vue|svelte|txt|env|ini|cfg|conf|lock|xml|gradle|tf|proto|graphql|"
+       r"dockerfile|mk|ipynb|csv)")
+
+
+def files(root):
+    """Instruction files Claude Code loads for this project, relative paths."""
+    out = []
+    for name in ("CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"):
+        if os.path.isfile(os.path.join(root, name)):
+            out.append(name)
+    rules = os.path.join(root, ".claude", "rules")
+    for base, dirs, names in os.walk(rules):
+        for n in sorted(names):
+            if n.endswith(".md"):
+                out.append(os.path.relpath(os.path.join(base, n), root).replace(os.sep, "/"))
+    for base, dirs, names in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in SKIP and not d.startswith(".")]
+        depth = base[len(root):].count(os.sep)
+        if depth >= 4:
+            dirs[:] = []
+        if base != root and "CLAUDE.md" in names:
+            out.append(os.path.relpath(os.path.join(base, "CLAUDE.md"), root).replace(os.sep, "/"))
+    return out
+
+
+def read_lines(root, relfile):
+    try:
+        with open(os.path.join(root, relfile), "r", encoding="utf-8", errors="replace") as f:
+            return f.read().split("\n")
+    except (IOError, OSError):
+        return []
+
+
+def write_lines(root, relfile, lines):
+    path = os.path.join(root, relfile)
+    tmp = path + ".once-tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    os.replace(tmp, path)
+
+
+def strip_marker(line):
+    return re.sub(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?", "", line).strip()
+
+
+def marker(line):
+    m = re.match(r"^(\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)", line)
+    return m.group(1) if m else re.match(r"^\s*", line).group(0)
+
+
+def instruction_lines(root, relfile):
+    """(lineno, text) for lines that state something: no headings, fences, comments."""
+    out, fenced, protected = [], False, False
+    for i, raw in enumerate(read_lines(root, relfile), 1):
+        s = raw.strip()
+        if s.startswith("```") or s.startswith("~~~"):
+            fenced = not fenced
+            continue
+        if "<!-- DO NOT EDIT -->" in s:
+            protected = not protected
+            continue
+        if fenced or protected or not s or s.startswith("#") or s.startswith("<") or s.startswith("|"):
+            continue
+        if s.startswith("---") or s.startswith("paths:") or s.startswith("@"):
+            continue
+        text = strip_marker(raw)
+        if len(text) >= 8:
+            out.append((i, text))
+    return out
+
+
+def all_lines(root):
+    """[(file, lineno, text)] across every instruction file."""
+    out = []
+    for f in files(root):
+        for n, t in instruction_lines(root, f):
+            out.append((f, n, t))
+    return out
+
+
+def locate(root, ref):
+    """Resolve 'CLAUDE.md:12' or 'CLAUDE.md: some words of the line' to (file, lineno, text)."""
+    ref = (ref or "").strip()
+    m = re.match(r"^(.+?\.md)\s*[:#]\s*(.*)$", ref)
+    if not m:
+        return None
+    relfile, rest = m.group(1).strip(), m.group(2).strip().strip('"')
+    known = files(root)
+    if relfile not in known:
+        cands = [f for f in known if f.endswith("/" + relfile) or os.path.basename(f) == relfile]
+        if len(cands) != 1:
+            return None
+        relfile = cands[0]
+    lines = instruction_lines(root, relfile)
+    if re.match(r"^\d+$", rest):
+        for n, t in lines:
+            if n == int(rest):
+                return relfile, n, t
+        return None
+    best = None
+    for n, t in lines:
+        if rest and (rest in t or t in rest):
+            return relfile, n, t
+        s = match.similarity(rest, t)
+        if s >= 0.6 and (best is None or s > best[0]):
+            best = (s, n, t)
+    return (relfile, best[1], best[2]) if best else None
+
+
+def replace_line(root, relfile, lineno, new_text):
+    lines = read_lines(root, relfile)
+    if not (1 <= lineno <= len(lines)):
+        return False
+    lines[lineno - 1] = marker(lines[lineno - 1]) + new_text.strip()
+    write_lines(root, relfile, lines)
+    return True
+
+
+def remove_line(root, relfile, lineno):
+    lines = read_lines(root, relfile)
+    if not (1 <= lineno <= len(lines)):
+        return False
+    del lines[lineno - 1]
+    # do not leave two blank lines where one line used to be
+    i = lineno - 1
+    if 0 < i < len(lines) and not lines[i].strip() and not lines[i - 1].strip():
+        del lines[i]
+    write_lines(root, relfile, lines)
+    return True
+
+
+# ---- stale references ----------------------------------------------------
+
+TOKEN_RE = re.compile(r"`([^`\n]{2,120})`")
+PATHISH_RE = re.compile(r"^(?:\./)?(?:[\w.@+\-]+/)*[\w.@+\-]+(?:\.%s|/)?$" % EXT, re.I)
+
+
+def path_tokens(text):
+    """Things in a line that claim to be a path in this project."""
+    out = []
+    spans = TOKEN_RE.findall(text or "")
+    bare = re.findall(r"(?<![\w/`.])((?:\.?[\w@+\-]+/)+[\w.@+\-]*\w|[\w\-]+\.%s)(?![\w/])" % EXT,
+                      TOKEN_RE.sub(" ", text or ""), re.I)
+    for tok in spans + bare:
+        tok = tok.strip()
+        first = tok.split()[-1] if " " in tok else tok
+        for cand in ([tok] if " " not in tok else [w for w in tok.split() if "/" in w or "." in w]):
+            cand = cand.strip("\"'(),;:")
+            if not cand or "://" in cand or any(c in cand for c in "*?<>{}$|=#") or cand.startswith("-"):
+                continue
+            if cand.startswith(("~", "/")) or cand in (".", ".."):
+                continue
+            if PATHISH_RE.match(cand) and ("/" in cand or re.search(r"\.%s$" % EXT, cand, re.I)):
+                if re.match(r"^\d+(\.\d+)+$", cand) or re.match(r"^[\w\-]+\.(com|org|io|dev|net|sa|ai)$", cand):
+                    continue
+                c = cand[2:] if cand.startswith("./") else cand
+                if c not in out:
+                    out.append(c)
+        del first
+    return out
+
+
+def renamed_to(root, old):
+    """Where git says a vanished path went. Returns (new_path, short_sha, date) or None."""
+    old = old.rstrip("/")
+    ok, out = git(root, "log", "-n", "1", "--format=%h %ad", "--date=short", "--", old)
+    if not ok or not out:
+        return None
+    sha, _, date = out.partition(" ")
+    ok, show = git(root, "show", "-M", "--name-status", "--format=", sha)
+    if not ok:
+        return (None, sha, date)
+    new = None
+    for line in show.splitlines():
+        parts = line.split("\t")
+        if len(parts) == 3 and parts[0].startswith("R"):
+            a, b = parts[1], parts[2]
+            if a == old:
+                new = b
+                break
+            if a.startswith(old + "/"):
+                # a folder moved: derive its new name from one moved file
+                rest = a[len(old):]
+                if b.endswith(rest):
+                    new = b[:len(b) - len(rest)]
+                    break
+    return (new, sha, date)
+
+
+def stale_paths(root, text):
+    """[(old, new_or_None, evidence)] for paths in a line that are no longer there."""
+    out = []
+    for tok in path_tokens(text):
+        if os.path.exists(os.path.join(root, tok)):
+            continue
+        hit = renamed_to(root, tok)
+        if hit is None:
+            continue  # git never knew it: an example, not a reference
+        new, sha, date = hit
+        if new and os.path.exists(os.path.join(root, new)):
+            out.append((tok, new + ("/" if tok.endswith("/") else ""),
+                        "renamed in %s on %s" % (sha, date)))
+        else:
+            out.append((tok, None, "removed in %s on %s" % (sha, date)))
+    return out
+
+
+def scripts(root):
+    """Names runnable as `npm run X` / `make X` here."""
+    names = {"npm": set(), "make": set()}
+    try:
+        with open(os.path.join(root, "package.json"), "r", encoding="utf-8") as f:
+            names["npm"] = set((json.load(f).get("scripts") or {}).keys())
+        names["has_npm"] = True
+    except Exception:
+        names["has_npm"] = False
+    try:
+        with open(os.path.join(root, "Makefile"), "r", encoding="utf-8", errors="replace") as f:
+            names["make"] = set(re.findall(r"^([A-Za-z0-9_.\-]+)\s*:(?!=)", f.read(), re.M))
+        names["has_make"] = True
+    except Exception:
+        names["has_make"] = False
+    return names
+
+
+def stale_scripts(root, text, known=None):
+    known = known or scripts(root)
+    out = []
+    for m in re.finditer(r"\b(npm|pnpm|yarn|bun) run ([A-Za-z0-9:_.\-]+)|\bmake ([A-Za-z0-9_.\-]+)", text or ""):
+        if m.group(1) and known.get("has_npm") and m.group(2) not in known["npm"]:
+            out.append(("%s run %s" % (m.group(1), m.group(2)), "package.json has no script `%s`" % m.group(2)))
+        elif m.group(3) and known.get("has_make") and m.group(3) not in known["make"]:
+            out.append(("make " + m.group(3), "the Makefile has no target `%s`" % m.group(3)))
+    return out
+
+
+def audit(root):
+    """Stale things in the instruction files.
+
+    Returns [{file, line, text, old, new, evidence}] (new is None when there
+    is nothing to repair it to).
+    """
+    found, known = [], scripts(root)
+    for f, n, t in all_lines(root):
+        for old, new, ev in stale_paths(root, t):
+            found.append({"file": f, "line": n, "text": t, "old": old, "new": new, "evidence": ev})
+        for old, ev in stale_scripts(root, t, known):
+            found.append({"file": f, "line": n, "text": t, "old": old, "new": None, "evidence": ev})
+    return found
+
+
+def repair(root, findings):
+    """Rewrite renamed paths in place. Returns the findings that were fixed."""
+    fixed = []
+    for it in findings:
+        if not it.get("new"):
+            continue
+        lines = read_lines(root, it["file"])
+        i = it["line"] - 1
+        if 0 <= i < len(lines) and it["old"] in lines[i]:
+            lines[i] = lines[i].replace(it["old"], it["new"])
+            write_lines(root, it["file"], lines)
+            fixed.append(it)
+    return fixed
+
+
+def duplicates(root):
+    """Pairs of instruction lines that say the same thing: [(a, b, exact)]."""
+    lines = all_lines(root)
+    out = []
+    for i in range(len(lines)):
+        for j in range(i + 1, len(lines)):
+            a, b = lines[i], lines[j]
+            na, nb = match.words(a[2]), match.words(b[2])
+            if len(na) < 3 or len(nb) < 3:
+                continue
+            if re.sub(r"\W+", "", a[2].lower()) == re.sub(r"\W+", "", b[2].lower()):
+                out.append((a, b, True))
+            elif len(na & nb) / float(len(na | nb)) >= 0.8:
+                out.append((a, b, False))
+    return out
+
+
+def too_long(root, limit=200):
+    out = []
+    for f in files(root):
+        n = len(read_lines(root, f))
+        if n > limit:
+            out.append((f, n))
+    return out
+
+
+# ---- written prohibitions that can be watched ------------------------------
+
+NEG_RE = re.compile(r"\b(never|do not|don't|dont|must not|mustn't|no longer|avoid|forbidden|not allowed|"
+                    r"prohibited|stop)\b", re.I)
+HEDGE_RE = re.compile(r"\b(unless|except|without|if|when|until|before|after|only|outside|inside|"
+                      r"other than|but|locally|in ci|on ci|by hand|manually|directly)\b", re.I)
+EDIT_RE = re.compile(r"\b(edit|modify|change|touch|write|update|alter|commit|hand-edit|delete|remove)\b", re.I)
+PROGRAMS = set("""npm npx pnpm yarn bun pip pip3 pipenv poetry uv python python3 node deno git gh
+docker docker-compose kubectl helm terraform make cargo go mvn gradle rm mv cp chmod chown curl
+wget brew apt apt-get dnf yum composer bundle gem rake dotnet sudo psql mysql redis-cli jest
+vitest pytest tox ruff eslint prettier tsc sed awk sh bash""".split())
+
+
+def written_prohibitions(root):
+    """Bare prohibitions with exactly one backticked thing: something a hook can watch.
+
+    "Never run `npm install`." -> command.  "Do not edit `generated/`." -> path.
+    Lines with a condition (unless, except, in CI...) are left to judgement.
+    """
+    out = []
+    for f, n, t in all_lines(root):
+        neg = NEG_RE.search(t)
+        spans = TOKEN_RE.findall(t)
+        if not neg or len(spans) != 1 or len(t) > 160 or HEDGE_RE.search(t):
+            continue
+        tok = spans[0].strip()
+        if t.find("`" + spans[0] + "`") < neg.start():
+            continue  # "use `pnpm`, never npm": the backticked thing is the good one
+        first = tok.split()[0] if tok.split() else ""
+        if first in PROGRAMS and re.match(r"^[\w@.:/+=\- ]+$", tok):
+            if len(tok.split()) < 2 and first not in ("sudo",):
+                continue  # "never use `npm`" names a tool, not an action
+            out.append({"file": f, "line": n, "text": t, "type": "cmd", "pattern": tok})
+        elif EDIT_RE.search(t) and re.match(r"^[\w@.+\-/*]+$", tok) and ("/" in tok or "." in tok):
+            out.append({"file": f, "line": n, "text": t, "type": "path", "pattern": tok})
+    return out
