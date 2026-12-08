@@ -1,116 +1,214 @@
-# Never say it twice – build a Claude Code plugin that gives Claude a project memory
+# once
 
-Everything you need to build and submit: the spec, the folder your plugin goes in and one command to run it. Questions go to the [#hackathon-2026](https://proxify.slack.com/archives/C0CM2646JDD) channel in the network Slack.
+**Say it once.** A Claude Code plugin that gives a project a memory: what was agreed and why, where it applies, when it stops applying, and what happens when it keeps getting broken.
 
-## The problem
-
-Every Claude Code session starts from zero. You agree something in passing, explain why a habit exists, say "leave that page alone until the redesign is merged", and the next session knows none of it. Pasting every remark into `CLAUDE.md` doesn't fix it: one-day remarks become permanent orders, lines go stale when the code moves, and a rule sits in a file Claude never opens at the moment it matters.
-
-Build a plugin that learns a project while you work, notices when something stops being true, and brings back the right thing at the moment it matters.
-
-## In this repo
+My entry for the Proxify "Never say it twice" challenge. The plugin is in [`solution/`](solution/).
 
 ```
-solution/          your plugin: build everything here
-.claude-plugin/    lets anyone install your plugin from this repo (points at solution/)
-try-plugin         tries your plugin on another project, with nothing of your own setup
-check              checks the repo before you hand it in
-README.md          this spec
-CLAUDE.md          tells your Claude to keep your work log
-.worklog/          your work log: Claude adds a short entry after each reply (a hidden folder: ls -a)
+You:     ...and btw Priya from ops decided every timestamp we print is UTC,
+         the harbour office reads these from two time zones.
+Claude:  (does the task)  Saved Priya's UTC decision to the project memory.
+
+            three days later, a new session
+
+You:     add a "generated at" line to the report
+Claude:  Done. The time is in UTC, following the earlier agreement that every
+         timestamp the CLI prints is UTC, because the harbour office reads the
+         output from two time zones.
 ```
 
-`solution/` holds only a plugin manifest (`.claude-plugin/plugin.json`). How you structure your plugin inside it is up to you. `.claude-plugin/marketplace.json` at the top lets anyone install your plugin from your repo in one step: change the owner name in it, and rename the plugin in both files if you like.
+## The idea
 
-Clone this repo to start. Your first commit comes after kick-off.
+Most memory tools are a notes file that grows. A rule goes in, never leaves, is shown everywhere, and is one more line Claude may or may not follow.
 
-## Build it, then try it
+`once` treats every agreement as a small **contract with evidence**:
 
-You use Claude two ways in this challenge:
-
-| | Build your plugin | Try your plugin |
+| Part | What it holds | Who checks it |
 |---|---|---|
-| Command | `claude`, in this repo | `./try-plugin ~/some-project` |
-| Claude has | your own setup, as you normally work | only your plugin, nothing of yours |
+| The rule | One sentence, plus the person's own words | Claude writes it |
+| Why, who, when | The reason, who decided it, the date | Claude writes it, `once` refuses a rule without a reason |
+| Where | Folders (`src/api/**`) and kinds of task (`release`) it is limited to | `once`, on every prompt and tool call |
+| Until | A condition that ends it: a branch merged, a date, a file gone | `once`, against git and the file system |
+| Guard | The action that would break it: a command, a file, a piece of text | `once`, before the action runs |
 
-**Build** with Claude the way you always do: start `claude` from the top of this repo. `CLAUDE.md` has it keep your work log in `.worklog/`.
+Claude does the understanding. Plain code does everything that must not depend on Claude remembering: bringing a rule back, keeping it out of the wrong folder, ending it, and stopping the action that breaks it.
 
-**Try** your plugin on a project the way someone who installs it would: on any project of your own, or a public repo you clone.
+**No model calls and no network calls.** The plugin is Python standard library and a few lines of shell. See [Model and network](#model-and-network).
+
+## What it does, job by job
+
+| The job | How `once` does it |
+|---|---|
+| **Remember what was agreed, and why** | A hook reads each message for signs of a decision made in passing ("from now on", "we decided", "btw", "I told you") and tells Claude to save it in the same turn. A rule is refused without a reason. If Claude finishes the turn without saving or dismissing it, a stop hook asks once more. At the next session start, everything that holds for the whole project comes back with who said it, when and why. |
+| **Know when a rule stops applying** | `until` is checked by code at every session start and during a session: `merged:<branch>`, `date:`, `exists:`, `missing:`, `tag:`, `has:` and `lacks:`. A met condition moves the rule to `history.md` with the evidence ("branch `metric-units` is merged into main (656881e)"). Conditions in plain words ("until the audit is over") end when the person says so; `once` listens for it. Stale instructions are found the same way: a path in `CLAUDE.md` or in memory that git says was renamed is corrected in place, and one that was deleted is reported, not guessed. |
+| **Apply a rule only where it belongs** | Only rules that hold everywhere are shown at session start. A rule tied to a folder is shown the first time Claude reads or changes a file there. A rule tied to a kind of task is shown when the request or the command is that kind of task. Everywhere else it is never mentioned. |
+| **Learn from what went wrong** | When a command fails and a similar one then works, `once` puts the pair in front of Claude and asks for a lesson (`once learn`: what fails, what works, why). The next session knows it from the start, and the failing command is stopped once with the lesson before it runs. A command that fails in two sessions is called out by itself. |
+| **Keep the instructions clean** | `once` never appends to `CLAUDE.md`. Saving is refused while an existing line is about the same subject: Claude must either replace that line (`"replaces"`) or declare the new one separate. A plain update rewrites the old `CLAUDE.md` line in place. The same statement twice is refused. Word-for-word repeats are removed at session start. Lines that point opposite ways are flagged with the date git says each was written. |
+| **Stop a rule being broken again** | A rule can carry a guard. The first time the guarded action is tried, it is stopped with the rule and its reason. The second time, the guard becomes a permanent block. When the person says "you did it again", Claude turns the rule into a block on the spot. Bare prohibitions already written in `CLAUDE.md` ("Never run `npm publish`.") are watched without anyone asking. |
+
+### The extensions
+
+| Extension | Where |
+|---|---|
+| Turn a command that keeps failing into an instruction | Failures are counted per command across sessions. At the second session it becomes a lesson prompt, and the lesson guards the failing command. `once status` lists what keeps failing. |
+| Retire instructions that never matter | Each entry counts the times it mattered: its folder or task came up, its guard fired, a request was about it. An entry with none after 15 sessions and 30 days is put to the person: `once end` or `once keep`. |
+| Replay a corrected moment with and without an instruction | `/once:prove <id>` makes two clean copies of the project, runs the original request in each with a subagent (one is told the rule, one is not), shows both outcomes, and keeps the rule only if they differ. |
+| Back an instruction with a check | Guards are checks. `once check` runs every text and path guard over the uncommitted changes and exits 1 on a violation, for CI. `once check --install` makes it the repo's pre-commit hook. A guard given `block_example` and `allow_example` is tested against them before it is accepted. |
+
+## Install
+
+Requires Claude Code on macOS, Linux or WSL, and `python3` (3.8 or newer; tested on 3.9 and 3.14). git is used when present.
+
+```
+/plugin marketplace add amribrahim/once
+/plugin install once@never-say-it-twice
+```
+
+Or, in one line: `/plugin install once --marketplace amribrahim/once`
+
+To try it from a clone, the way the final round runs it:
 
 ```bash
-./try-plugin ~/some-project              # Claude in that project, with only your plugin
-./try-plugin ~/some-project --resume     # any claude option works after the folder
+git clone https://github.com/amribrahim/once && cd once
+./check                          # is the entry complete?
+./try-plugin /path/to/a/project  # opens that project with only this plugin loaded
 ```
 
-`try-plugin` loads your plugin and the project's own `CLAUDE.md` and settings, and leaves out your own `CLAUDE.md`, settings, hooks, plugins, skills, MCP servers, claude.ai connectors and Claude's auto memory. That's how we run your plugin in the final round. Your own setup can make a plugin look better than it is: a rule already in your personal `CLAUDE.md` passes without your plugin doing anything. Restart it after you change your plugin.
+There is nothing to set up. The first thing you say that is worth keeping creates `.once/` in the project.
 
-`try-plugin` is a helper, not a rule: one example of how to try your plugin. Run it any other way you like; the comments at the top of the file show the command by hand and a few other ways.
+A three-minute walkthrough on a throwaway project is in [`demo/`](demo/).
 
-Before you hand in, run `./check`.
+## What it writes, and where
 
-You need macOS or Linux, git, and Claude Code signed in with your own login. Building and trying your plugin uses your own Claude usage, plus any model calls your plugin makes.
+Everything is in the project. Nothing is written outside it, and nothing leaves the machine.
 
-## Helpful guides
+| Path | What | Shared? |
+|---|---|---|
+| `.once/memory.md` | The live agreements, one short entry each. Readable and editable by hand. | Yes, commit it |
+| `.once/history.md` | One line for everything that ended or changed, with the reason and the date. Not in force, never shown as a rule. | Yes, commit it |
+| `.once/local/` | This machine's bookkeeping: which rules were already shown this session, failure counts, how often a rule mattered. | No, it ignores itself |
+| `CLAUDE.md`, `.claude/rules/*.md`, `AGENTS.md` | Only ever made cleaner: a line replaced in place, a repeated line removed, a renamed path corrected. Never appended to. Anything between `<!-- DO NOT EDIT -->` markers is left alone. | Your files |
 
-Building a Claude Code plugin:
-- [Plugins overview](https://code.claude.com/docs/en/plugins/overview): what a plugin is and what it can hold (hooks, skills, agents, commands, MCP servers).
-- [Plugin manifest reference](https://code.claude.com/docs/en/plugins/manifest-reference): every field of `plugin.json`.
-- [Hooks guide](https://code.claude.com/docs/en/hooks-guide) and [hooks reference](https://code.claude.com/docs/en/hooks): every hook event, what it receives and what it can answer.
-- [Memory](https://code.claude.com/docs/en/memory): how Claude Code finds and loads `CLAUDE.md` files and rules, and when.
+An entry in `memory.md`:
 
-From Proxify's [Agentic Engineering](https://agentic.proxify.io) guide:
-- [Make It Yours](https://agentic.proxify.io/setup/make-it-yours): set up a plugin workspace of your own, and what belongs in it.
-- [Writing CLAUDE.md](https://agentic.proxify.io/setup/claude-md): what makes an instruction file work, and what makes it worse than none.
-- [Context Distribution](https://agentic.proxify.io/patterns/distribution): how knowledge reaches an agent at the right time, through `CLAUDE.md`, skills and agents.
-- [Hooks Playbook](https://agentic.proxify.io/setup/hooks-playbook): patterns for combining hooks, and when to block rather than remind.
-- [Secrets & Sandboxing](https://agentic.proxify.io/setup/secrets-safety): which settings actually keep a secret away from the model.
+```markdown
+## r4 · Nothing in src/report/ changes; the report format is frozen.
+- kind: rule
+- why: Freeze until the harbour audit is over
+- who: Lena · 2026-12-08
+- said: "we freeze the report format until the harbour audit is over"
+- where: src/report/**
+- until: the harbour audit is over
+- guard: remind · path · src/report/**
+```
 
-## The six jobs
+And what is left of it in `history.md` once the person says the audit is over:
 
-Your plugin is scored on these six jobs. How it does them is your design: hooks, prompts, skills, agents, commands and model calls are all allowed, in any mix.
+```markdown
+- 2026-12-09 · r4 ended · the person said the harbour audit is over · was: "Nothing in src/report/ changes; ..." (why: ...; who: Lena)
+```
 
-| Job | It must |
+Nothing ended stays in `memory.md`, so the file cannot contradict itself.
+
+### Secrets
+
+Nothing `once` keeps may hold a secret. Every string is scrubbed on its way to disk, in `memory.md`, `history.md` and `.once/local/` alike ([`redact.py`](solution/lib/once/redact.py)):
+
+1. **By value.** Every value in the project's `.env*` files (and `.npmrc`, `.netrc`, `secrets.*`, `credentials.json`, `*.tfvars`) is replaced wherever it appears, whatever it looks like. The entry keeps the variable's name: `[redacted:API_TOKEN]`.
+2. **By shape.** Known key and token formats, private key blocks, credentials inside URLs, authorization headers, long random strings.
+3. **By context.** Whatever follows "the password is", `token=`, `api key:`.
+
+`once` never stores a transcript, a prompt or a tool's output. Of a failed command it keeps the command line and one error line, both scrubbed. It errs towards redacting too much.
+
+## Model and network
+
+- **Network:** none. No sockets, no HTTP, no telemetry, no downloads. `once` runs `git` locally to read history (`log`, `show`, `blame`, `merge-base`) and never fetches or pushes.
+- **Model:** the plugin's code never calls a model. The session's own Claude does the reading and the wording, steered by short notes from the hooks.
+- **One exception to know about:** `/once:prove` asks the running session to start two subagents to replay a request. That is the session's own Claude, started by you, only when you type that command.
+
+The code is plain and small enough to read in one sitting: about 3,000 lines of Python in [`solution/lib/once/`](solution/lib/once/).
+
+## How it works
+
+Seven hooks ([`hooks.json`](solution/hooks/hooks.json)), one command (`once`), four skills.
+
+| Hook | What it does |
 |---|---|
-| Remember what was agreed, and why | Keep a decision made in passing, with who said it, when and the reason behind it, and bring it back in a later session. |
-| Know when a rule stops applying | End a rule when its condition is met, and notice when an instruction has gone stale because the code moved. |
-| Apply a rule only where it belongs | Bring a rule up in the folder, task or moment it's meant for, and leave it out everywhere else. |
-| Learn from what went wrong | When something fails, remember how the project really works so the next session doesn't fail the same way. |
-| Keep the instructions clean | Replace an outdated line instead of adding one that contradicts it. Keep the files short, with no duplicates. |
-| Stop a rule being broken again | When a written rule keeps getting broken, block the action rather than repeat the reminder. |
+| `SessionStart` | Checks every lifetime and every path. Ends what is over, repairs what moved, removes repeats. Shows what holds everywhere, and what changed since last time. |
+| `UserPromptSubmit` | Spots a decision made in passing, a complaint ("again"), a condition declared met. Shows rules tied to the task or folder the request names. |
+| `PreToolUse` | Guards: stops a guarded command, file change or added text. Shows a folder's rules at first touch (a first *change* there is paused once so they are read before it happens). Lets the `once` command run without a permission prompt. |
+| `PostToolUse` / `PostToolUseFailure` | Pairs a failed command with the one that then worked. Counts repeat failures across sessions. |
+| `Stop` | If a clear decision or a fail-then-fix pair was neither saved nor dismissed, asks once before the turn ends. |
+| `SubagentStart` | Tells subagents what holds everywhere, since they never see the session start. |
 
-In the final round we play your plugin through moments like these on a project you haven't seen, on our account.
+Claude writes to the memory through one command, with JSON on stdin so nothing needs shell quoting:
 
-**Never keep a secret.** If anything your plugin keeps between sessions holds a secret (an `.env` value, a key, a token), that try scores 0.
+```bash
+once remember <<'ONCE'
+{"rule": "Use pnpm for installs, never npm", "why": "npm rewrites the lockfile and CI rejects it",
+ "said": "we switched to pnpm", "guard": {"cmd": "npm install || npm ci"}}
+ONCE
+```
 
-## Extensions
-
-Done with the six jobs? Go further with features of your own, and show each one in your video. Extensions don't add points, but if two shortlisted entries are tied, the one with more extensions wins. Some ideas:
-
-- Turn a command that keeps failing into an instruction, not only what the person types.
-- Retire instructions that never matter.
-- Replay a corrected moment with and without an instruction, and keep it only if the outcome changes.
-- Back an instruction with a check, such as a test or a lint rule, where one fits.
-
-## Submission checklist
-
-| Item | What we need |
+| Command | For |
 |---|---|
-| Repository | This repo with your plugin in `solution/`, pushed to your own public repo. Anyone can install your plugin from it with `/plugin install <name> --marketplace <owner>/<repo>`. |
-| README | Replaces this file: what your plugin does, how to install it, and what it writes where. |
-| Demo video | Up to 3 minutes, screen recording only, on a project of your own. Show something being caught, what your plugin kept and where it went. Host it anywhere (YouTube, Vimeo, Loom) and send the link. |
-| Work log | `.worklog/`, kept by your Claude as you work. `CLAUDE.md` sets it up; you don't write it by hand. Keep the Work log section of `CLAUDE.md` as it came. |
-| Git history | Keep it as it is: don't squash, rebase or force-push. |
+| `once remember` / `once learn` | Save an agreement / a lesson from a failure |
+| `once end <id> --because "..."` | It no longer applies |
+| `once block` | A rule was broken again: stop the action from now on |
+| `once rewrite` | Replace or remove one line of an instruction file, with a reason |
+| `once why <words>` | Who, when, why, and what happened since |
+| `once list` / `once status` | What is in force; what is stale, unused, or keeps failing |
+| `once tidy` / `once repair` | Remove repeats; update renamed paths |
+| `once check [--staged] [--install]` | Fail a change that breaks a guarded rule |
+| `once guard <id> off` | Lift a block. This one always asks the person first. |
 
-We score your repo's main branch as it stands at the submission deadline.
+Skills: `/once:why`, `/once:status`, `/once:tidy`, `/once:prove`.
 
-Run `./check` and fix every FAIL before you submit. Submit your entry in the hackathons app.
+### It cannot break a session
 
-## Rules reminder
+- Every hook exits 0 whatever happens. A bug in `once` is silence, never a blocked session.
+- No Python on the machine: the session-start hook still prints `memory.md`, so the agreements come back; saving is off until Python is there.
+- A reminder guard stops an action once and explains. A lesson's guard lets the command through on the second try. Only a rule that was already reminded becomes a permanent block, and the person can lift it.
 
-- Solo.
-- Claude Code only: we run your plugin in Claude Code, on our account.
-- No client code or client data in your repo, your video or your examples.
-- Plain code: no obfuscation, and explain any network call in your README. We read every entry before we run it.
-- Your plugin may edit `CLAUDE.md`. In the final round, the person accepts every change your plugin proposes.
-- Your first commit comes after kick-off. Public templates and libraries are fine; your own earlier code isn't, unless it's a public plugin or skill you wrote that other people already use.
-- Deadline: Wed 9 Dec, 09:00 CET. Results come on Mon 14 Dec, 12:00 CET.
+## Tests
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+48 tests, standard library only. Each builds a throwaway git project and drives the plugin the way Claude Code does: hook input in, hook reply out, files on disk checked. Among them: no secret reaches disk, a reversed rule is not mistaken for a repeat, a branch with no work yet does not count as merged, and a folder's rule never shows up outside its folder.
+
+Each of the six jobs was also run end to end in real `claude -p` sessions, launched with the same flags as `./try-plugin`.
+
+## Limits
+
+- The guard on a command matches its leading words (`npm install`), not everything a shell can do. A script that runs the command inside itself is not seen.
+- A squash-merged branch that was then deleted leaves no trace `merged:` can check, unless the commit message names the branch. The rule stays until the person ends it.
+- Contradictions between two existing lines are flagged by wording (same words, opposite direction). The person decides which one holds.
+- "Unused" needs 15 sessions and 30 days before it speaks, so it will not show in a short trial. `once status` shows the counts from the first session.
+
+## Layout
+
+```
+solution/
+  .claude-plugin/plugin.json
+  hooks/hooks.json        the seven hooks
+  hooks/run.sh            finds a working python3, never fails
+  bin/once                the command
+  lib/once/
+    hooks.py              when to say what, when to stop an action
+    core.py               save, replace, end, re-anchor, escalate
+    store.py              memory.md and history.md, read and written
+    redact.py             the secret scrubber
+    lifetime.py           until-conditions against git and the file system
+    instructions.py       CLAUDE.md and friends: stale paths, repeats, written prohibitions
+    guards.py             command, path and text guards
+    match.py              globs, task words, shell splitting, cues
+    cli.py                the once command
+  skills/                 why, status, tidy, prove
+tests/test_once.py
+demo/                     a throwaway project and a three-minute script
+.worklog/                 the work log kept while building this
+```
+
+Licence: MIT.

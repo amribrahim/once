@@ -471,10 +471,13 @@ def post_tool(inp):
             store.save_session(s)
         return None
 
+    sig = match.cmd_signature(command)
+    if sig:
+        # a lesson mattered when the way it taught is the way that was taken
+        core.touch(store, [r["id"] for r in store.load() if r.get("works") and match.cmd_signature(r["works"]) == sig])
     open_failures = [f for f in s["failures"] if not f.get("paired")]
     if not open_failures or not _trackable(command):
         return None
-    sig = match.cmd_signature(command)
     clean = store.scrub(command)[:200]
     for f in reversed(open_failures):
         same = f["cmd"] == clean

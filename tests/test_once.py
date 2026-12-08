@@ -466,13 +466,21 @@ class Matching(unittest.TestCase):
 class Proof(Project):
     def test_replay_sets_up_two_clean_copies_and_cleans_up(self):
         self.remember(rule="All dates are ISO 8601", why="misread", moment="add a date to the report header")
+        self.remember(rule="Deploy on Tuesdays", why="weekend pages")
+        self.commit("memory")
         buf = io.StringIO()
         with redirect_stdout(buf):
             self.assertEqual(cli.cmd_prove(self.store, ["r1"]), 0)
         text = buf.getvalue()
-        base = os.path.join(tempfile.gettempdir(), "once-prove-%s-r1" % os.path.basename(self.dir))
+        base = os.path.join(self.dir, ".once", "local", "prove", "r1")
         self.assertTrue(os.path.isfile(os.path.join(base, "with", "CLAUDE.md")))
         self.assertIn("WITHOUT", text)
+        with open(os.path.join(base, "without", ".once", "memory.md")) as f:
+            without = f.read()
+        self.assertNotIn("ISO 8601", without)   # the rule under test is absent from the copy without it
+        self.assertIn("Tuesdays", without)      # everything else is the same in both copies
+        with open(os.path.join(base, "with", ".once", "memory.md")) as f:
+            self.assertIn("ISO 8601", f.read())
         with open(os.path.join(base, "with", "src", "report", "b.js"), "a") as f:
             f.write("// 2026-12-08\n")
         with redirect_stdout(buf):

@@ -152,7 +152,8 @@ def related(new, candidates, limit=3):
         score = similarity(new, t)
         if wn == ws and negative(new) == negative(t):
             hits.append((score, k, t, True))  # the same words, the same way round
-        elif (len(shared) >= 2 and score >= 0.3) or (rare and score >= 0.2):
+        elif (len(shared) >= 2 and score >= 0.45) or (rare and len(shared) == 1 and score >= 0.4) \
+                or negative(new) != negative(t) and len(shared) >= 2 and score >= 0.35:
             hits.append((score, k, t, False))
     hits.sort(key=lambda h: -h[0])
     return hits[:limit]

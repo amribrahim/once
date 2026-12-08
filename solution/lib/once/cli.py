@@ -5,7 +5,6 @@ import os
 import re
 import shutil
 import sys
-import tempfile
 
 from . import core, guards, instructions, lifetime, match
 from .store import Store, describe, find_root, git, render_record, today
@@ -418,7 +417,8 @@ def cmd_prove(store, argv):
     r = core.find(records, words[0]) if words else None
     if not r:
         return fail("`once prove <id>`: which agreement? (see `once list`)")
-    base = os.path.join(tempfile.gettempdir(), "once-prove-%s-%s" % (os.path.basename(root), r["id"]))
+    # inside the project (and gitignored), so the replay needs no extra file permissions
+    base = os.path.join(store.local, "prove", r["id"])
     arms = {"with": os.path.join(base, "with"), "without": os.path.join(base, "without")}
     if opts.get("finish"):
         for name, d in sorted(arms.items()):
@@ -427,8 +427,8 @@ def cmd_prove(store, argv):
                 print("(no replay folder; run `once prove %s` first)" % r["id"])
                 continue
             git(d, "add", "-A")
-            ok, stat = git(d, "diff", "--cached", "--stat", timeout=20)
-            ok, diff = git(d, "diff", "--cached", "--no-color", timeout=20)
+            ok, stat = git(d, "diff", "--cached", "--stat", "--", ".", ":(exclude).once", timeout=20)
+            ok, diff = git(d, "diff", "--cached", "--no-color", "--", ".", ":(exclude).once", timeout=20)
             print(stat or "(no changes)")
             print(store.scrub(diff)[:3500])
             hits = 0
@@ -455,11 +455,15 @@ def cmd_prove(store, argv):
         return fail("Replay needs a git repository with at least one commit.")
     shutil.rmtree(base, ignore_errors=True)
     git(root, "worktree", "prune")
+    store.save_local("mute.json", {"ids": [r["id"]], "day": today()})
     for name, d in sorted(arms.items()):
         ok, _ = git(root, "worktree", "add", "--detach", d, "HEAD", timeout=30)
         if not ok:
             return fail("Could not create the replay folder %s." % d)
-    store.save_local("mute.json", {"ids": [r["id"]], "day": today()})
+    # the copy "without" must not find the rule in its own copy of the memory
+    bare = Store(arms["without"])
+    if bare.exists():
+        bare.save([x for x in bare.load() if x["id"] != r["id"]])
     rule = describe(r)
     print("Replay of [%s] is set up. Two clean copies of HEAD:" % r["id"])
     print("  with:    %s" % arms["with"])

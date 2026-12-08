@@ -150,7 +150,8 @@ def remember(store, data):
         kind = "lesson" if fails else ("rule" if data.get("guard") or instructions.NEG_RE.search(title) else "decision")
 
     rec = {"title": title, "kind": kind, "why": why, "guards": [], "extra": [],
-           "who": (data.get("who") or person_name(root)).strip(), "on": today()}
+           "who": (data.get("who") or ("Claude, from a failed command" if fails and not data.get("said")
+                                       else person_name(root))).strip(), "on": today()}
     if data.get("said"):
         rec["said"] = str(data["said"]).strip().strip('"')[:300]
     if fails:
@@ -238,7 +239,7 @@ def remember(store, data):
         f, n, text = loc
         plain = not (rec["where"] or rec["when"] or rec.get("until") or rec["guards"] or fails)
         if plain and target is None and len(replaces) == 1:
-            new_line = title if why.lower() in title.lower() else "%s (%s)" % (title.rstrip("."), why.rstrip("."))
+            new_line = title if why.lower() in title.lower() else "%s (%s)." % (title.rstrip("."), _mid_sentence(why))
             instructions.replace_line(root, f, n, new_line)
             store.log("", "rewrote", "%s:%d now: \"%s\" (who: %s; why: %s)%swas: \"%s\""
                       % (f, n, title, rec["who"], why, " · ", text))
@@ -278,6 +279,15 @@ def remember(store, data):
         msg += ("\nIt ends by itself when %s." % describe_until(saved["until"]) if state != "manual"
                 else "\nIt ends when the person says so: \"%s\"." % saved["until"])
     return "saved", msg
+
+
+def _mid_sentence(why):
+    """A reason, shaped to sit in brackets after its rule."""
+    why = why.strip().rstrip(".")
+    first = why.split(" ")[0]
+    if first in ("The", "We", "It", "Our", "A", "An", "This", "That", "Because", "So", "They", "There", "Since"):
+        why = first.lower() + why[len(first):]
+    return why
 
 
 def describe_until(u):
