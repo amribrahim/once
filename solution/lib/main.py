@@ -12,6 +12,12 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+# keep the plugin folder clean: compiled files go to the temp folder, or nowhere
+if hasattr(sys, "pycache_prefix"):
+    import tempfile
+    sys.pycache_prefix = os.path.join(tempfile.gettempdir(), "once-pycache")
+else:
+    sys.dont_write_bytecode = True
 
 
 def run_hook(event):
