@@ -574,6 +574,32 @@ class Capture(Project):
         self.assertEqual(self.hook("UserPromptSubmit", prompt="rename heightAt to heightAtHour"), {})
         self.assertEqual(self.hook("Stop"), {})
 
+    def test_asking_for_something_again_is_not_a_complaint(self):
+        for prompt in ("Run the tests again!", "Try it again anyway.", "again?"):
+            self.assertIsNone(match.cues(prompt)["complaint"], prompt)
+        for prompt in ("you edited the generated file again", "Why is it using npm again?", "how many times do I have to say it"):
+            self.assertTrue(match.cues(prompt)["complaint"], prompt)
+
+    def test_task_talk_is_pointed_out_but_never_chased(self):
+        for prompt in ("This function should never return null", "Use the v1 endpoint for now", "loop until the list is empty"):
+            c = match.cues(prompt)
+            self.assertIsNone(c["sure"], prompt)
+            self.hook("UserPromptSubmit", prompt=prompt)
+            self.assertEqual(self.hook("Stop"), {}, prompt)
+
+    def test_a_rule_with_an_end_is_chased(self):
+        self.hook("UserPromptSubmit", prompt="Lena said the report format is frozen until the harbour audit is over")
+        self.assertEqual(self.hook("Stop")["decision"], "block")
+
+    def test_a_fact_about_the_project_and_a_passed_on_request_are_noticed(self):
+        for prompt in ("Timestamps are UTC in this project, the API converts on the way out.",
+                       "Sara asked to keep the old checkout page for the audit",
+                       "the security team wants every upload scanned"):
+            ctx = self.hook("UserPromptSubmit", prompt=prompt)
+            self.assertIn("once remember", ctx["hookSpecificOutput"]["additionalContext"], prompt)
+        for prompt in ("Are there any TODOs in this project?", "can you check what the client wants?"):
+            self.assertIsNone(match.cues(prompt)["strong"], prompt)
+
     def test_complaint_points_at_the_rule_and_the_block(self):
         ctx = self.hook("UserPromptSubmit", prompt="you ran npm publish again! I told you never to do that")
         text = ctx["hookSpecificOutput"]["additionalContext"]
@@ -602,6 +628,47 @@ class Failures(Project):
             got = self.hook("PostToolUseFailure", session_id=sid, tool_name="Bash",
                             tool_input={"command": "make deploy"}, error="Exit code 2\nmake: *** No rule to make target")
         self.assertIn("failed in 2 sessions", got["hookSpecificOutput"]["additionalContext"])
+
+    def test_an_unrelated_command_that_works_is_not_the_fix(self):
+        self.hook("PostToolUseFailure", tool_name="Bash", tool_input={"command": "npm test"},
+                  error="Exit code 1\nError: TIDE_TZ is not set")
+        for other in ("npm run lint", "npm install", "git status --short && git add -A"):
+            self.assertEqual(self.hook("PostToolUse", tool_name="Bash", tool_input={"command": other}), {}, other)
+        self.assertEqual(self.store.session(self.sid)["pairs"], [])
+        self.assertEqual(self.hook("Stop"), {})
+        got = self.hook("PostToolUse", tool_name="Bash", tool_input={"command": "TIDE_TZ=UTC npm test"})
+        self.assertIn("`TIDE_TZ=UTC npm test` now worked", got["hookSpecificOutput"]["additionalContext"])
+
+    def test_the_same_failure_in_a_second_session_writes_the_lesson_itself(self):
+        err = "Exit code 1\nError: TIDE_TZ is not set"
+        self.hook("PostToolUseFailure", tool_name="Bash", tool_input={"command": "npm test"}, error=err)
+        self.hook("PostToolUse", tool_name="Bash", tool_input={"command": "npm run test:ci"})
+        self.assertEqual(self.store.load(), [])                       # one session: still the model's call
+        self.sid = "second-session"
+        got = self.hook("PostToolUseFailure", tool_name="Bash", tool_input={"command": "npm test"}, error=err)
+        self.assertIn("written without being asked", got["hookSpecificOutput"]["additionalContext"])
+        lesson, = self.store.load()
+        self.assertEqual((lesson["kind"], lesson["fails"], lesson["works"]), ("lesson", "npm test", "npm run test:ci"))
+        self.assertIn("TIDE_TZ is not set", lesson["why"])
+        self.sid = "third-session"
+        ctx = self.hook("SessionStart", source="startup")["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("npm run test:ci", ctx)
+
+    def test_a_different_error_the_second_time_writes_nothing(self):
+        self.hook("PostToolUseFailure", tool_name="Bash", tool_input={"command": "npm test"},
+                  error="Exit code 1\nAssertionError: expected 3, got 4")
+        self.hook("PostToolUse", tool_name="Bash", tool_input={"command": "npm test -- tides"})
+        self.sid = "second-session"
+        self.hook("PostToolUseFailure", tool_name="Bash", tool_input={"command": "npm test"},
+                  error="Exit code 1\nTypeError: x is not a function")
+        self.assertEqual(self.store.load(), [])
+
+    def test_what_a_command_is_about(self):
+        for a, b in (("npm test", "yarn run test:ci"), ("pytest", "python -m pytest -x"),
+                     ("scripts/test.sh", "bash scripts/test.sh"), ("make test", "make build && make test")):
+            self.assertTrue(match.topic(a) & match.topic(b), (a, b))
+        for a, b in (("npm test", "npm run lint"), ("git push", "git pull"), ("make test", "make build")):
+            self.assertFalse(match.topic(a) & match.topic(b), (a, b))
 
     def test_failure_hidden_by_a_pipe_still_becomes_a_lesson_prompt(self):
         # `npm test | tail` exits 0: the shell reports tail, so the failure arrives as a success

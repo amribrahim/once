@@ -225,7 +225,7 @@ def user_prompt(inp):
             records = store.load()
 
     c = match.cues(prompt)
-    turn = {"n": s.get("turn", {}).get("n", 0) + 1, "strong": c["strong"] or "", "handled": False,
+    turn = {"n": s.get("turn", {}).get("n", 0) + 1, "strong": c["sure"] or "", "handled": False,
             "nudged": False, "when": []}
 
     # agreements tied to a task or a folder named in the request
@@ -282,10 +282,15 @@ def user_prompt(inp):
     relevant = [r["id"] for r in everywhere(records) if len(match.words(prompt) & match.words(core.subject(r))) >= 2]
     core.touch(store, relevant)
 
-    if c["strong"] and not c["complaint"]:
+    if c["sure"] and not c["complaint"]:
         say.append("once: \"%s\" in this message may be something that should still hold next session (a decision, "
                    "rule, preference, correction, or a condition ending one). If so it is saved now with `once remember` "
-                   "(or `once end`), before the rest of the work; if it is only about this task, `once skip`." % c["strong"])
+                   "(or `once end`), before the rest of the work; if it is only about this task, `once skip`." % c["sure"])
+    elif c["strong"] and not c["complaint"]:
+        say.append("once: \"%s\" in this message may be something that should still hold next session (a decision, "
+                   "rule, preference, a fact about how this project works, or somebody's request). If so it is saved "
+                   "now with `once remember`, before the rest of the work; if it is only about this task, nothing is "
+                   "needed." % c["strong"])
     elif c["weak"] and not c["complaint"] and len(prompt) > 25:
         say.append("once: if this message settles something beyond the current task (a decision, preference or "
                    "correction with a reason), it is saved with `once remember`; otherwise nothing is needed.")
@@ -521,8 +526,7 @@ def post_tool(inp):
     clean = store.scrub(work)[:200]
     for f in reversed(open_failures):
         same = f["cmd"] == clean
-        alike = same or (sig and f["sig"] and (sig.split()[0] == f["sig"].split()[0]
-                                               or match.words(sig) & match.words(f["sig"])))
+        alike = same or bool(match.topic(work) & match.topic(f["cmd"]))
         if not alike:
             continue
         f["paired"] = True
@@ -530,7 +534,7 @@ def post_tool(inp):
         store.save_session(s)
         fl = store.load_local("failures.json")
         if f["sig"] in fl:
-            fl[f["sig"]]["works"] = clean
+            fl[f["sig"]]["works"], fl[f["sig"]]["fixed"] = clean, f["err"]
             store.save_local("failures.json", fl)
         if same:
             text = ("once: `%s` failed earlier in this session (%s) and now works. Whatever had to happen in between "
@@ -569,6 +573,8 @@ def _failed(store, s, command, shown, event):
     e["count"] += 1
     e["cmd"], e["err"] = clean, err
     sid = s["_sid"][:8]
+    seen_before = [k for k, v in (e.get("errs") or {}).items() if k != sid and v == err]
+    e["errs"] = dict(list((e.get("errs") or {}).items())[-9:], **{sid: err})
     if sid not in e["sessions"]:
         e["sessions"] = (e["sessions"] + [sid])[-10:]
     store.save_local("failures.json", fl)
@@ -578,6 +584,20 @@ def _failed(store, s, command, shown, event):
     if known:
         return out(event, additionalContext="once: this failure is already known here:\n"
                    + bullet([describe(r) for r in known]))
+    # The same command, the same error, in a second session, and what worked last time was seen: nobody has
+    # to decide anything any more. The lesson writes itself; the reason stays what was observed, not a guess.
+    if seen_before and e.get("works") and e.get("fixed") == err and e["works"] != clean:
+        status, _ = core.remember(store, {
+            "kind": "lesson", "fails": clean, "works": e["works"], "distinct": True,
+            "who": "once, from a command that failed the same way in two sessions",
+            "why": "seen, not explained: it failed with \"%s\" in %d sessions and `%s` ran clean right after"
+                   % (err, len(e["sessions"]), e["works"])})
+        if status == "saved":
+            return out(event, additionalContext=(
+                "once: `%s` failed the same way in an earlier session (%s), and `%s` worked then. That is now a lesson "
+                "in .once/memory.md, written without being asked, so the next session starts with it. Use `%s` now. "
+                "If you know the real reason, say it: `once learn` with {\"fails\", \"works\", \"why\"} replaces "
+                "the observed one." % (clean, err, e["works"], e["works"])))
     if len(e["sessions"]) >= 2:
         works = (" Last time `%s` worked." % e["works"]) if e.get("works") else ""
         return out(event, additionalContext=(

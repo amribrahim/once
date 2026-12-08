@@ -378,38 +378,91 @@ def cmd_signature(cmd):
     return " ".join(sig) or (toks[0] if toks else "")
 
 
+GENERIC = set("""npm pnpm yarn npx bun bunx run exec node python python3 bash sh zsh make poetry uv pipx pip pip3
+    cargo go docker compose bundle rake gradle gradlew mvn dotnet php composer ruby deno tox nox just task sudo env time
+    script scripts bin src js ts mjs cjs py rb""".split())
+
+
+def topic(command):
+    """What a command is about, apart from the program that runs it: `npm test` and `yarn run test:ci` share "test".
+
+    Two commands with nothing in common here are not one being the working form of the other.
+    """
+    def parts(tok):
+        return set(stem(p) for p in re.split(r"[^a-z0-9]+", tok.lower())
+                   if len(p) >= 2 and not p.isdigit() and p not in GENERIC)
+
+    out, programs = set(), set()
+    for simple in split_commands(command or ""):
+        toks = [t for t in without_redirects(argv(simple)) if not t.startswith("-") and "=" not in t]
+        if not toks or toks[0] == "cd":
+            continue
+        programs |= parts(toks[0])
+        for t in toks[1:7]:
+            out |= parts(t)
+    return out or programs
+
+
 # ---- cues in what the person says -----------------------------------------
 
-STRONG = [
+# SURE: said this way, it is meant to outlive the task. Followed up once at the end of the turn if nothing was saved.
+SURE = [
     r"\bfrom now on\b", r"\bgoing forward\b", r"\bfrom here on\b", r"\bin (?:the )?future\b",
     r"\bremember (?:that|this|to|we|i)\b", r"\bkeep in mind\b", r"\bdon'?t forget\b",
-    r"\bfor future reference\b", r"\bnote (?:that|for)\b", r"\bfyi\b", r"\bbtw\b", r"\bby the way\b",
-    r"\bwe(?:'ve| have)? (?:decided|agreed|settled|standardi[sz]ed|switched|moved|migrated)\b",
-    r"\bwe(?:'re| are) (?:going with|using|switching|moving|migrating|sticking)\b",
-    r"\bwe (?:always|never|only|don'?t|do not|no longer|use|prefer|ship|deploy|release)\b",
-    r"\blet'?s (?:go with|use|stick|keep|not|always|never|switch|standardi[sz]e|agree)\b",
+    r"\bfor future reference\b",
+    r"\bwe(?:'ve| have)? (?:decided|agreed|settled|standardi[sz]ed|switched|moved|migrated|changed our mind)\b",
+    r"\bwe(?:'re| are) (?:going with|switching|moving|migrating|sticking)\b",
+    r"\bwe (?:always|never|only|no longer)\b",
+    r"\blet'?s (?:go with|stick|always|never|switch|standardi[sz]e|agree)\b",
     r"\b(?:the|our|a) (?:rule|convention|policy|standard|agreement|decision) (?:is|here|for)\b",
-    r"(?:^|[.!?;:,]\s+|\b(?:you|we|i|must|should|please|to|and|but)\s+)(?:always|never)\b",
-    r"\bdon'?t ever\b", r"\bno longer\b", r"\bnot? .{0,30}any ?more\b",
+    r"\bdon'?t ever\b",
     r"\bstop (?:using|doing|adding|writing|running|putting|calling|creating|making)\b",
-    r"\buntil (?:we|the|it|i|that|then|further|after|v?\d)\b", r"\bfor now\b", r"\bas long as\b",
-    r"\bfor the time being\b", r"\btemporar(?:y|ily)\b", r"\bonce (?:the|we|it) .{2,40} (?:is|are|has|have|lands?|ships?|merges?)\b",
     r"\bi (?:told|asked) you\b", r"\bas i said\b", r"\bi(?:'ve| have) (?:said|told|asked)\b",
-    r"\bhow many times\b", r"\byou keep\b", r"\bnot again\b", r"\bagain[?!]", r"\byet again\b",
-    r"\bevery time\b", r"\bin this (?:folder|directory|package|module|repo|project|codebase)\b.{0,40}\b(?:use|always|never|must|should|don'?t)\b",
+    r"\bhow many times\b", r"\byou keep\b", r"\bnot again\b", r"\byet again\b",
+    # something held back until a condition: the words of a rule with an end
+    r"\b(?:frozen|freeze|on hold|hold off|off limits|nothing|no (?:one|changes?|edits?|deploys?|releases?|merges?)|"
+    r"don'?t|do not|not|never|leave|keep|stay|wait|avoid|skip|only)\b[^.!?\n]{0,90}\buntil\b",
+    r"\buntil\b[^.!?\n]{0,60}\b(?:frozen|on hold|off limits|don'?t|do not|nothing|no (?:one|changes?|edits?)|leave|keep|stay|avoid|only)\b",
+]
+# LIKELY: often a rule, as often just the task. Pointed out when the message arrives, never chased afterwards.
+LIKELY = [
+    r"\bnote (?:that|for)\b", r"\bfyi\b", r"\bbtw\b", r"\bby the way\b",
+    r"\bwe(?:'re| are) using\b", r"\bwe (?:don'?t|do not|use|prefer|ship|deploy|release)\b",
+    r"\blet'?s (?:use|keep|not)\b",
+    r"(?:^|[.!?;:,]\s+|\b(?:you|we|i|must|should|please|to|and|but)\s+)(?:always|never)\b",
+    r"\bno longer\b", r"\bnot? .{0,30}any ?more\b",
+    r"\buntil (?:we|the|it|i|that|then|further|after|v?\d)\b", r"\bfor now\b", r"\bas long as\b",
+    r"\bfor the time being\b", r"\btemporar(?:y|ily)\b",
+    r"\bonce (?:the|we|it) .{2,40} (?:is|are|has|have|lands?|ships?|merges?)\b",
+    r"\bin this (?:folder|directory|package|module|repo|project|codebase)\b.{0,40}\b(?:use|always|never|must|should|don'?t)\b",
+]
+# The same, but only when the sentence is a statement: as a question these are a request to look something up.
+STATED = [
+    # how things are here: "Timestamps are UTC in this project"
+    r"\b(?:is|are|use[sd]?|lives?|goes|go|stays?|must|gets?|means?)\b[^.!?\n]{0,70}\b(?:in|across|throughout|for) "
+    r"(?:this|the|our) (?:whole |entire )?(?:project|repo|repository|codebase|code base|team|company)\b",
+    r"\b(?:in|across|throughout) (?:this|our) (?:whole |entire )?(?:project|repo|repository|codebase|code base|team)\b"
+    r"[^.!?\n]{0,70}\b(?:is|are|use[sd]?|lives?|goes|go|stays?|must|gets?|means?)\b",
+    # somebody else's wish, passed on: "Sara asked to keep the old checkout page for the audit"
+    r"(?-i:\b[A-Z][a-z]{2,}) (?:asked|wants|said|insists|requested|decided|needs us|told (?:us|me))\b",
+    r"\b(?:the )?(?:client|customer|legal|security|design|qa|ops|product|compliance|finance|support|"
+    r"(?:\w+ )?team|team lead|cto|ceo|boss|manager|auditors?) (?:asked|wants?|said|insists?|requested|decided|needs?)\b",
 ]
 WEAK = [
     r"\bshould(?:n'?t)?\b", r"\bmust(?:n'?t)?\b", r"\bprefer(?:s|red)?\b", r"\binstead\b",
     r"\brather than\b", r"\bmake sure\b", r"\bdon'?t\b", r"\bdo not\b", r"\bonly\b",
     r"\bactually\b", r"\bnot like that\b", r"\bthat'?s wrong\b", r"\bwrong\b", r"\bbecause\b",
     r"\bturns out\b", r"\bthe (?:real|actual|right|correct) (?:way|command|reason)\b",
-    r"\bneeds? to be\b", r"\bhas to\b", r"\bhave to\b", r"\bsupposed to\b", r"\bwe use\b",
-    r"\bdecid(?:e|ed|ing)\b", r"\bagree(?:d)?\b",
+    r"\bneeds? to be\b", r"\bhas to\b", r"\bhave to\b", r"\bsupposed to\b",
+    r"\bdecid(?:e|ed|ing)\b", r"\bagree(?:d)?\b", r"\bevery time\b",
 ]
+# "again" alone is a request ("run the tests again"). It is a complaint next to what went wrong, or to a "why".
+WENT_WRONG = (r"did|done|broke|broken|ignored|forgot|forgotten|used|using|ran|edited|added|wrote|written|committed|"
+              r"pushed|deleted|removed|changed|touched|skipped|missed|happened|happening|doing|made|failed|failing")
 COMPLAINT = [
-    r"\bi (?:told|asked) you\b", r"\bhow many times\b", r"\byou keep\b", r"\bnot again\b",
-    r"\bagain[?!]", r"\byet again\b", r"\byou (?:did|broke|ignored|forgot) (?:it|that|this|the rule)\b.{0,20}\bagain\b",
-    r"\b(?:did|broke|done|ignored|forgot) (?:it|that|this) again\b", r"\bevery (?:single )?time\b",
+    r"\bi (?:told|asked) you\b", r"\bhow many times\b", r"\byou keep\b", r"\bnot again\b", r"\byet again\b",
+    r"\b(?:%s)\b[^.!?\n]{0,50}\bagain\b" % WENT_WRONG, r"\bwhy\b[^.!?\n]{0,60}\bagain\b",
+    r"\bevery (?:single |damn )?time (?:you|i ask|i tell|i say|we)\b",
     r"\bkeeps? (?:happening|doing|breaking|getting broken)\b", r"\bstop (?:doing|breaking|ignoring)\b",
     r"\bas i said\b", r"\bi(?:'ve| have) (?:said|told you|asked)\b", r"\bsecond time\b", r"\bthird time\b",
     r"\bbroke(?:n)? (?:the|that|this|our) rule\b",
@@ -428,11 +481,24 @@ def _find(patterns, text):
     return None
 
 
+def _stated(patterns, text):
+    """Like _find, but a hit inside a question does not count."""
+    for sentence in re.findall(r"[^.!?\n]+[.!?]*", text):
+        if sentence.rstrip().endswith("?"):
+            continue
+        hit = _find(patterns, sentence)
+        if hit:
+            return hit
+    return None
+
+
 def cues(prompt):
     """What kind of durable thing a message might hold. Cheap, wide, never final."""
     text = (prompt or "")[:6000]
+    sure = _find(SURE, text)
     return {
-        "strong": _find(STRONG, text),
+        "sure": sure,
+        "strong": sure or _find(LIKELY, text) or _stated(STATED, text),
         "weak": _find(WEAK, text),
         "complaint": _find(COMPLAINT, text),
         "done": bool(re.search(DONE, text, re.I)),
