@@ -69,6 +69,7 @@ class Project(unittest.TestCase):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def write(self, rel, text):
+        os.makedirs(os.path.dirname(os.path.join(self.dir, rel)), exist_ok=True)
         with open(os.path.join(self.dir, rel), "w") as f:
             f.write(text)
 
@@ -176,6 +177,13 @@ class Ledger(Project):
 
 
 class Cleanliness(Project):
+    def test_the_same_words_under_another_parent_bullet_are_not_a_repeat(self):
+        self.write("CLAUDE.md", "# demo\n\n- Backend:\n  - Run the linter before pushing.\n- Frontend:\n  - Run the linter before pushing.\n"
+                                "- Keep commits small and focused.\n- Keep commits small and focused.\n")
+        removed = instructions.drop_repeats(self.dir)
+        self.assertEqual([(g[1], g[2]) for g, _ in removed], [(8, "Keep commits small and focused.")])
+        self.assertEqual(self.read("CLAUDE.md").count("Run the linter before pushing."), 2)
+
     def test_same_thing_is_not_added_twice(self):
         self.assertEqual(self.remember(rule="All dates are ISO 8601", why="the US team misread 03/04")[0], "saved")
         self.assertEqual(self.remember(rule="All dates are ISO 8601.", why="again")[0], "duplicate")
@@ -317,6 +325,40 @@ class Staleness(Project):
         self.assertIn("`scripts/test.sh` was removed", ctx)
         self.assertIn("no script `test:unit`", ctx)
         self.assertIn("scripts/test.sh", self.read("CLAUDE.md"))  # left for a person to decide
+
+    def test_a_move_that_is_not_committed_yet_is_followed(self):
+        self.write("CLAUDE.md", CLAUDE_MD + "- Fixtures live in `tests/unit/`.\n")
+        self.write("tests/unit/a.test.js", "1\n")
+        self.write("tests/unit/deep/b.test.js", "2\n")
+        self.commit("fixtures")
+        os.rename(os.path.join(self.dir, "tests/unit"), os.path.join(self.dir, "tests/fast"))        # a plain mv
+        os.rename(os.path.join(self.dir, "scripts/test.sh"), os.path.join(self.dir, "scripts/check.sh"))
+        self.assertEqual(instructions.stale_paths(self.dir, "see `tests/unit/` and `scripts/test.sh`"),
+                         [("tests/unit/", "tests/fast/", "moved in the working tree, not committed yet"),
+                          ("scripts/test.sh", "scripts/check.sh", "moved in the working tree, not committed yet")])
+        self.hook("SessionStart", source="startup")
+        self.assertIn("`tests/fast/`", self.read("CLAUDE.md"))
+        self.assertIn("`scripts/check.sh`", self.read("CLAUDE.md"))
+
+    def test_a_file_deleted_but_not_committed_is_not_blamed_on_an_old_commit(self):
+        os.remove(os.path.join(self.dir, "scripts/test.sh"))
+        (old, new, evidence), = instructions.stale_paths(self.dir, "run `scripts/test.sh`")
+        self.assertIsNone(new)
+        self.assertIn("the last commit still has it", evidence)
+
+    def test_looking_for_vanished_paths_stops_at_its_budget(self):
+        for i in range(30):
+            self.write("old/f%d.js" % i, "x\n")
+        self.commit("old files")
+        sh(self.dir, "git", "rm", "-rq", "old")
+        self.commit("gone")
+        line = " ".join("`old/f%d.js`" % i for i in range(30))
+        instructions.set_budget(0.0001)
+        try:
+            self.assertLess(len(instructions.stale_paths(self.dir, line)), 30)
+        finally:
+            instructions.set_budget(None)
+        self.assertEqual(len(instructions.stale_paths(self.dir, line)), 30)
 
     def test_paths_git_never_knew_are_left_alone(self):
         self.assertEqual(instructions.stale_paths(self.dir, "for example `docs/guide.md`"), [])

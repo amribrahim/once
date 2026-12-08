@@ -137,6 +137,7 @@ def session_start(inp):
         store.save_local("usage.json", usage)
         store.prune_sessions()
 
+    instructions.set_budget(8)
     notes = core.upkeep(store)
     records = store.load()
     done, todo = notice_lines(store, notes, records)
@@ -216,6 +217,7 @@ def user_prompt(inp):
     # lifetimes can come true in the middle of a session
     if records and now_ts() - s.get("checked", 0) > 90:
         s["checked"] = now_ts()
+        instructions.set_budget(4)
         notes = core.upkeep(store, repair_files=False)
         done, _ = notice_lines(store, notes, records)
         if done:

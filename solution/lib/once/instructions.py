@@ -8,6 +8,7 @@ renamed, drops an exact duplicate.
 import json
 import os
 import re
+import time
 
 from . import match
 from .store import git
@@ -84,11 +85,12 @@ def section_of(relfile, lineno):
 
 def instruction_lines(root, relfile):
     """(lineno, text) for lines that state something: no headings, fences, comments."""
-    out, fenced, protected, heading = [], False, False, ""
+    out, fenced, protected, heading, parents = [], False, False, "", []
     for i, raw in enumerate(read_lines(root, relfile), 1):
         s = raw.strip()
         if s.startswith("#") and not fenced:
             heading = s.lstrip("#").strip()
+            parents = []
         if s.startswith("```") or s.startswith("~~~"):
             fenced = not fenced
             continue
@@ -100,9 +102,15 @@ def instruction_lines(root, relfile):
         if s.startswith("---") or s.startswith("paths:") or s.startswith("@"):
             continue
         text = strip_marker(raw)
+        indent = len(raw) - len(raw.lstrip())
+        while parents and parents[-1][0] >= indent:
+            parents.pop()
+        # the same words under another parent bullet say something else ("Backend: run the linter")
+        under = parents[-1][1] if parents else ""
+        parents.append((indent, text))
         if len(text) >= 8:
             out.append((i, text))
-            SECTIONS[(relfile, i)] = heading
+            SECTIONS[(relfile, i)] = heading + "\x00" + under
     return out
 
 
@@ -197,6 +205,20 @@ def path_tokens(text):
     return out
 
 
+_BUDGET = {"end": None, "lookups": 0}
+MAX_LOOKUPS = 80
+
+
+def set_budget(seconds):
+    """Hooks have a timeout; asking git about hundreds of vanished paths must not use it up."""
+    _BUDGET["end"] = (time.time() + seconds) if seconds else None
+    _BUDGET["lookups"] = 0
+
+
+def _spent():
+    return (_BUDGET["end"] is not None and time.time() > _BUDGET["end"]) or _BUDGET["lookups"] >= MAX_LOOKUPS
+
+
 def renamed_to(root, old):
     """Where git says a vanished path went. Returns (new_path, short_sha, date) or None."""
     old = old.rstrip("/")
@@ -224,11 +246,73 @@ def renamed_to(root, old):
     return (new, sha, date)
 
 
+def moved_uncommitted(root, old):
+    """A path the last commit still has but the working tree does not: where it went, if it can be told.
+
+    Returns None when the last commit does not have it, else (new_path_or_None,).
+    """
+    old = old.rstrip("/")
+    ok, kind = git(root, "cat-file", "-t", "HEAD:" + old)
+    if not ok or not kind:
+        return None
+    if kind.strip() == "tree":
+        ok, inside = git(root, "ls-tree", "-r", "--name-only", "HEAD", "--", old)
+        members = [l for l in inside.splitlines() if l][:400] if ok else []
+    else:
+        members = [old]
+    ok, status = git(root, "status", "--porcelain", "-M", "--untracked-files=all")
+    fresh = []
+    for line in (status.splitlines() if ok else []):
+        code, path = line[:2], line[3:]
+        if " -> " in path and code[0] == "R":
+            a, b = path.split(" -> ", 1)
+            a, b = a.strip('"'), b.strip('"')
+            if a == old:
+                return (b,)
+            if a.startswith(old + "/") and b.endswith(a[len(old):]):
+                return (b[:len(b) - len(a[len(old):])],)
+        elif code in ("??", "A ", "AM"):
+            fresh.append(path.strip('"'))
+    # a plain `mv`: the old files are gone and the same files turned up somewhere else
+    for m in members[:20]:
+        rest = m[len(old):]                       # "" for a file, "/x/y.js" inside a folder
+        tail = rest if rest else "/" + os.path.basename(old)
+        hits = [f for f in fresh if ("/" + f).endswith(tail)]
+        if rest:
+            places = set(f[:len(f) - len(rest)] for f in hits)
+        else:
+            places = set(hits)
+        places.discard(old)
+        if len(places) == 1:
+            return (places.pop(),)
+    # a file moved and renamed at once: the same content under a new name
+    if members == [old] and fresh:
+        ok, want = git(root, "rev-parse", "HEAD:" + old)
+        cand = [f for f in fresh if os.path.isfile(os.path.join(root, f))][:60]
+        ok2, got = git(root, "hash-object", "--", *cand) if ok and cand else (False, "")
+        if ok2:
+            same = [f for f, h in zip(cand, got.split()) if h == want.strip()]
+            if len(same) == 1:
+                return (same[0],)
+    return (None,)
+
+
 def stale_paths(root, text):
     """[(old, new_or_None, evidence)] for paths in a line that are no longer there."""
     out = []
     for tok in path_tokens(text):
         if os.path.exists(os.path.join(root, tok)):
+            continue
+        if _spent():
+            break
+        _BUDGET["lookups"] += 1
+        local = moved_uncommitted(root, tok)
+        if local is not None:
+            new = local[0]
+            if new and os.path.exists(os.path.join(root, new)):
+                out.append((tok, new + ("/" if tok.endswith("/") else ""), "moved in the working tree, not committed yet"))
+            else:
+                out.append((tok, None, "missing from the working tree (the last commit still has it)"))
             continue
         hit = renamed_to(root, tok)
         if hit is None:
@@ -240,6 +324,19 @@ def stale_paths(root, text):
         else:
             out.append((tok, None, "removed in %s on %s" % (sha, date)))
     return out
+
+
+def fingerprint(root):
+    """Changes whenever the instruction files or the commit do: what an audit result depends on."""
+    ok, head = git(root, "rev-parse", "HEAD")
+    parts = [head.strip() if ok else ""]
+    for f in files(root):
+        try:
+            st = os.stat(os.path.join(root, f))
+            parts.append("%s:%d:%d" % (f, st.st_mtime_ns, st.st_size))
+        except OSError:
+            pass
+    return "|".join(parts)
 
 
 def scripts(root):

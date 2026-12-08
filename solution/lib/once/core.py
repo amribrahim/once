@@ -78,7 +78,15 @@ def upkeep(store, repair_files=True):
     if changed:
         store.save(records)
 
-    findings = instructions.audit(root)
+    # between two prompts nothing the audit reads has usually changed: ask git again only when it has
+    key = instructions.fingerprint(root)
+    cached = store.load_local("audit.json") if not repair_files else {}
+    if cached.get("key") == key and not repair_files:
+        findings = cached.get("findings", [])
+    else:
+        findings = instructions.audit(root)
+        if not repair_files:
+            store.save_local("audit.json", {"key": key, "findings": findings})
     if repair_files:
         for it in instructions.repair(root, findings):
             store.log("", "repaired", "%s:%d `%s` is now `%s` (%s)"
