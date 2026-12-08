@@ -251,6 +251,12 @@ def remember(store, data):
         records.append(rec)
     store.save(records)
     _born(store, rec["id"])
+    sid = os.environ.get("ONCE_SESSION")
+    if sid and sid != "none":
+        # whoever just wrote it does not need it read back to them at first touch
+        s = store.session(sid)
+        s["surfaced"] = sorted(set(s["surfaced"]) | set([rec["id"]]))
+        store.save_session(s)
 
     saved = find(store.load(), rec["id"]) or rec
     msg = "Saved %s -> .once/memory.md" % describe(saved)

@@ -122,6 +122,11 @@ def similarity(a, b):
     return 0.5 * inter / float(min(len(wa), len(wb))) + 0.5 * inter / float(len(wa | wb))
 
 
+GENERIC = set("""src lib app test tests spec js ts jsx tsx py md json yml yaml index main file
+files folder dir directory code project repo line lines function class module add fix change
+update check work thing name value data""".split())
+
+
 def related(new, candidates, limit=3):
     """Candidates that may be the same subject as `new`.
 
@@ -140,7 +145,7 @@ def related(new, candidates, limit=3):
     n = max(len(cw), 1)
     hits = []
     for k, t, ws in cw:
-        shared = wn & ws
+        shared = (wn & ws) - GENERIC
         if not shared:
             continue
         rare = [w for w in shared if df.get(w, 0) <= max(2, n // 5)]
@@ -148,7 +153,7 @@ def related(new, candidates, limit=3):
         jacc = len(shared) / float(len(wn | ws))
         if jacc >= 0.75:
             hits.append((score, k, t, True))
-        elif (len(shared) >= 2 and score >= 0.3) or (rare and score >= 0.15):
+        elif (len(shared) >= 2 and score >= 0.3) or (rare and score >= 0.2):
             hits.append((score, k, t, False))
     hits.sort(key=lambda h: -h[0])
     return hits[:limit]

@@ -21,7 +21,7 @@ Saved in the same turn it comes up, before the rest of the work and without aski
 Not saved: details that only matter for the current task, anything already listed below or in CLAUDE.md, and secret values (name the variable, never its value).
 
   once remember <<'ONCE'
-  {"rule": "one sentence", "why": "their reason", "said": "their own words"}
+  {"rule": "one sentence saying what holds now (not what it replaces)", "why": "their reason", "said": "their own words"}
   ONCE
 
 Optional keys, only for what was actually said or is plain from the context:
@@ -172,6 +172,10 @@ def session_start(inp):
                      ("repaired in the instruction files", len(notes["repaired"])), ("needing attention", len(todo))):
         if n:
             seen += " \u00b7 %d %s" % (n, label)
+    for r, evidence in notes["ended"][:3]:
+        seen += "\n  ended [%s] \"%s\": %s" % (r["id"], r["title"][:80], evidence)
+    for it in notes["repaired"][:3]:
+        seen += "\n  %s line %d: `%s` is now `%s`" % (it["file"], it["line"], it["old"], it["new"])
     if records or done or todo:
         result["systemMessage"] = seen
     return result
